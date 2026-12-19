@@ -148,16 +148,16 @@ npm run preview
 
 ## Bộ Asset 3D `.glb` (`public/models/`)
 
-Toàn bộ asset được đóng gói nhị phân glTF 2.0 (+Y Up, texture nhúng JPEG: BaseColor sRGB, Normal OpenGL, ORM đóng gói AO/Roughness/Metallic, Emissive), dùng `MeshPhysicalMaterial` có lớp phủ ướt `KHR_materials_clearcoat` (`clearcoatRoughness` 0.08–0.28), hướng mặt/nòng `+Z` theo quy ước glTF.
+Toàn bộ asset được đóng gói nhị phân glTF 2.0 (+Y Up, texture nhúng JPEG 1024×1024: BaseColor sRGB, Normal OpenGL, ORM đóng gói AO/Roughness/Metallic, Emissive), dùng `MeshPhysicalMaterial` có lớp phủ ướt `KHR_materials_clearcoat` (`clearcoatRoughness` 0.08–0.28), hướng mặt/nòng `+Z` theo quy ước glTF. Riêng sinh vật có thêm nếp nhăn trán, rãnh lông mày, quầng mắt, vết rách má và vết rách quần áo lộ thịt/skin được sculpt trực tiếp trên mesh.
 
 ### Sinh vật — tự động nạp bởi `EnemyManager`
 Mỗi tệp có 3 clip `Idle`, `Walk`, `Attack`, mắt là mesh/material riêng chứa `eye` (`KHR_materials_emissive_strength`, game tăng cường thành đỏ phát sáng). Nếu thiếu tệp, game tự fallback sang mô hình procedural.
 
 | Tệp | Vai trò | Chiều cao | Tris |
 | --- | --- | --- | --- |
-| `zombie_walker_vn.glb` | Walker — dân Sài Gòn cũ rách ướt | 1.71 m | ~13.0k |
-| `zombie_runner_vn.glb` | Runner — gầy gù lao nhanh | 1.67 m | ~13.8k |
-| `zombie_brute_vn.glb` | Brute (và Chỉ Huy Đột Biến, phóng to) — cơ bắp biến dị | 2.14 m | ~19.3k |
+| `zombie_walker_vn.glb` | Walker — dân Sài Gòn cũ rách ướt | 1.71 m | ~13.6k |
+| `zombie_runner_vn.glb` | Runner — gầy gù lao nhanh | 1.67 m | ~14.4k |
+| `zombie_brute_vn.glb` | Brute (và Chỉ Huy Đột Biến, phóng to) — cơ bắp biến dị | 2.14 m | ~20.0k |
 | `zombie_spitter_vn.glb` | Spitter — phun axit tầm xa | 1.83 m | ~13.0k |
 | `zombie_stalker_vn.glb` | Stalker — tàng hình tiếp cận | 1.77 m | ~18.8k |
 

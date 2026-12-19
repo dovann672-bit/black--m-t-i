@@ -1221,7 +1221,9 @@ export class EnemyManager {
             physMat.map = null;
             physMat.emissiveMap = null;
             physMat.color.setRGB(0.22, 0.02, 0.01);
-            physMat.emissive.setRGB(1.0, 0.14, 0.07);
+            // toneMapped=false clips HDR emission to 0..1, so keep green/blue low enough
+            // that the clipped eye reads as red-orange instead of yellow-white.
+            physMat.emissive.setRGB(1.0, 0.055, 0.03);
             physMat.emissiveIntensity = 5.5;
             physMat.roughness = 0.25;
             physMat.metalness = 0;

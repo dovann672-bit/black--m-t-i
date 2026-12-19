@@ -1,9 +1,9 @@
 # Bộ asset 3D .glb PBR cho BLACK RAIN: ĐÊM PHỐ CŨ (glTF 2.0 nhị phân, +Y Up).
 #
 # Sinh vật (EnemyManager tự nạp ./models/<tên-tệp>; thiếu tệp sẽ fallback procedural):
-#   zombie_walker_vn.glb   — Walker,  1.71 m, ~13.0k tris, clip Idle / Walk / Attack
-#   zombie_runner_vn.glb   — Runner,  1.67 m, ~13.8k tris, clip Idle / Walk / Attack
-#   zombie_brute_vn.glb    — Brute,   2.14 m, ~19.3k tris, clip Idle / Walk / Attack
+#   zombie_walker_vn.glb   — Walker,  1.71 m, ~13.6k tris, clip Idle / Walk / Attack
+#   zombie_runner_vn.glb   — Runner,  1.67 m, ~14.4k tris, clip Idle / Walk / Attack
+#   zombie_brute_vn.glb    — Brute,   2.14 m, ~20.0k tris, clip Idle / Walk / Attack
 #   zombie_spitter_vn.glb  — Spitter, 1.83 m, ~13.0k tris, clip Idle / Walk / Attack
 #   zombie_stalker_vn.glb  — Stalker, 1.77 m, ~18.8k tris, clip Idle / Walk / Attack
 #   (nhân vật hướng +Z; mắt là mesh/material riêng chứa "eye", emissive đỏ)
