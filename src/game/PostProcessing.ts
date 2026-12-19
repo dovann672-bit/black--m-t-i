@@ -78,10 +78,6 @@ const UE5CinematicShader = {
       return v;
     }
 
-    float ACES(float x) {
-      return clamp((x * (2.51 * x + 0.03) + 0.12) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-    }
-
     void main() {
       vec2 uv = vUv;
       vec2 centered = uv - 0.5;
@@ -143,13 +139,15 @@ const UE5CinematicShader = {
         }
       }
 
-      // UE5 cinematic grade: ACES tonemap blending deep cold midnight-teal shadows with warm amber streetlamp highlights.
-      float rawLuma = dot(color, vec3(0.299, 0.587, 0.114));
-      float gradedLuma = ACES(rawLuma);
+      // UE5 cinematic grade: cold midnight-teal shadows + warm amber highlights (subtle split-toning).
+      // ACES Filmic tone mapping + exposure are applied afterwards by OutputPass.
+      float gradedLuma = dot(color, vec3(0.2126, 0.7152, 0.0722));
       vec3 coldTint = vec3(0.024, 0.051, 0.09);
       vec3 hotTint = vec3(1.0, 0.667, 0.267);
-      float gradeMix = pow(gradedLuma, 0.5);
-      color = mix(color, mix(coldTint, hotTint, gradeMix), gradeMix);
+      float shadowW = 1.0 - smoothstep(0.0, 0.26, gradedLuma);
+      float highlightW = smoothstep(0.55, 1.4, gradedLuma);
+      color = mix(color, color * 0.72 + coldTint * 0.42, shadowW * 0.55);
+      color = mix(color, color + hotTint * 0.13, highlightW * 0.6);
 
       float vig = smoothstep(1.0, 0.32, length(c));
       color *= mix(1.0, mix(0.58, 1.0, vig), uVignette) * mix(1.0, 0.55, vig * uSprint);
