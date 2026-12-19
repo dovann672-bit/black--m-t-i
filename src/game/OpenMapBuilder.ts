@@ -294,6 +294,8 @@ export class OpenMapBuilder {
   private readonly beacons: BeaconEntry[] = [];
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
   private readonly asphaltTime: { value: number };
+  /** Meshes allowed to receive screen-space reflections (wet asphalt road + puddles). */
+  readonly reflectiveMeshes: THREE.Mesh[] = [];
   private readonly puddleAreas: Array<{ x: number; z: number; rx: number; rz: number }> = [];
   private readonly coverRegions: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
   private readonly spawnPoints: Record<ZoneId, THREE.Vector3[]> = {
@@ -413,9 +415,12 @@ export class OpenMapBuilder {
             vec2 delta = f - center;
             float dist = length(delta);
             float ring = smoothstep(0.065, 0.0, abs(dist - phase * 0.46)) * (1.0 - phase) * puddle;
-            vec2 dir = normalize(delta + 0.0001);
-            normal.xz += dir * ring * 0.55;
-            normal = normalize(normal);
+            // Map the ripple direction from the ground tangent plane (world X/Z) into view
+            // space, then perturb the view-space normal so puddles shimmer correctly at any yaw.
+            vec2 waveDir = normalize(delta + 0.0001) * ring * 0.55;
+            vec3 waveWorld = vec3(waveDir.x, 0.0, waveDir.y);
+            vec3 waveView = (viewMatrix * vec4(waveWorld, 0.0)).xyz;
+            normal = normalize(normal + waveView);
             totalEmissiveRadiance += vec3(0.022, 0.035, 0.05) * ring;
           }`,
         );
@@ -749,6 +754,7 @@ export class OpenMapBuilder {
     mesh.receiveShadow = false;
     this.root.add(mesh);
     this.ownedGeometries.push(geometry);
+    this.reflectiveMeshes.push(mesh);
   }
 
   private addSign(
@@ -1960,6 +1966,7 @@ export class OpenMapBuilder {
     const ground = this.tiledPlane(260, 260, this.mats.asphalt, 0, 0, 8, 22, 0);
     ground.castShadow = false;
     ground.receiveShadow = true;
+    this.reflectiveMeshes.push(ground);
 
     this.addRoad(-90, -86, -28, 20);
     this.addRoad(-28, -86, 36, -14);

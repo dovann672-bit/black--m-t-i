@@ -27,6 +27,7 @@ export interface SettingsData {
 
 const STORAGE_KEY = 'black-rain-settings-v1';
 
+/** Defaults mirror PRESET_SETTINGS.high so a fresh profile matches the "Cao (High)" preset. */
 export const DEFAULT_SETTINGS: SettingsData = {
   quality: 'high',
   resolutionScale: 1,
@@ -42,9 +43,9 @@ export const DEFAULT_SETTINGS: SettingsData = {
   invertY: false,
   crosshair: true,
   motionBlur: true,
-  gtao: false,
-  msaa: false,
-  planarReflections: false,
+  gtao: true,
+  msaa: true,
+  planarReflections: true,
 };
 
 export const PRESET_SETTINGS: Record<Exclude<QualityPreset, 'custom'>, Partial<SettingsData>> = {
@@ -154,7 +155,9 @@ export class SettingsStore {
 
   set<K extends keyof SettingsData>(key: K, value: SettingsData[K]): void {
     this.data[key] = value;
-    if (key !== 'quality' && key !== 'showPerf' && key !== 'invertY' && key !== 'crosshair' && key !== 'gtao' && key !== 'msaa' && key !== 'planarReflections') {
+    // Any rendering toggle (including gtao / msaa / planarReflections) leaves the preset and
+    // marks the configuration as custom; pure UI/gameplay prefs keep the current preset.
+    if (key !== 'quality' && key !== 'showPerf' && key !== 'invertY' && key !== 'crosshair') {
       this.data.quality = 'custom';
     }
     this.commit();

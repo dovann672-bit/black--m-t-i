@@ -1076,7 +1076,7 @@ export class EnemyManager {
   private readonly geo: ProceduralGeo;
   private readonly contactShadowTex: THREE.CanvasTexture;
   private shadowOpacity = 0.34;
-  private readonly gltfTemplates: Partial<Record<'walker' | 'runner' | 'brute', GltfTemplate>> = {};
+  private readonly gltfTemplates: Partial<Record<EnemyKind, GltfTemplate>> = {};
   private readonly loadingTemplates: Promise<void>;
   private readonly bloodGeometry: THREE.BufferGeometry;
   private readonly bloodMaterial: THREE.PointsMaterial;
@@ -1199,7 +1199,7 @@ export class EnemyManager {
 
   private async loadModels(): Promise<void> {
     const loader = new GLTFLoader();
-    const kinds: Array<'walker' | 'runner' | 'brute'> = ['walker', 'runner', 'brute'];
+    const kinds: EnemyKind[] = ['walker', 'runner', 'brute', 'spitter', 'stalker'];
     await Promise.all(
       kinds.map(async (kind) => {
         try {
@@ -1214,7 +1214,22 @@ export class EnemyManager {
           const scale = cfg.height / size.y;
           const yOffset = -box.min.y * scale;
 
-          // Wet clearcoat (UE5 cinematic wet-look) for GLB zombie materials.
+          // Wet clearcoat (UE5 cinematic wet-look) for GLB zombie materials. The converted
+          // MeshPhysicalMaterial must be written back onto every mesh slot so clearcoat and
+          // the emissive eye glow are actually rendered.
+          const applyEyeGlow = (physMat: THREE.MeshPhysicalMaterial): void => {
+            physMat.map = null;
+            physMat.emissiveMap = null;
+            physMat.color.setRGB(0.22, 0.02, 0.01);
+            physMat.emissive.setRGB(1.0, 0.14, 0.07);
+            physMat.emissiveIntensity = 5.5;
+            physMat.roughness = 0.25;
+            physMat.metalness = 0;
+            physMat.clearcoat = 0;
+            physMat.toneMapped = false;
+            physMat.needsUpdate = true;
+          };
+
           const toWetPhysical = (mat: THREE.Material): THREE.Material => {
             if (mat instanceof THREE.MeshPhysicalMaterial) return mat;
             if (mat instanceof THREE.MeshStandardMaterial) {
@@ -1229,27 +1244,34 @@ export class EnemyManager {
 
           const materials: THREE.Material[] = [];
           const geometries: THREE.BufferGeometry[] = [];
-          const seenMats = new Set<THREE.Material>();
           const seenGeos = new Set<THREE.BufferGeometry>();
+          const convertedMats = new Map<THREE.Material, THREE.Material>();
+          const eyeGlowing = new Set<THREE.Material>();
+          const convertMaterial = (mat: THREE.Material, forceEye: boolean): THREE.Material => {
+            const wantsEye = forceEye || /eye/i.test(mat.name);
+            let converted = convertedMats.get(mat);
+            if (!converted) {
+              converted = toWetPhysical(mat);
+              convertedMats.set(mat, converted);
+              materials.push(converted);
+            }
+            if (wantsEye && !eyeGlowing.has(converted) && converted instanceof THREE.MeshPhysicalMaterial) {
+              applyEyeGlow(converted);
+              eyeGlowing.add(converted);
+            }
+            return converted;
+          };
           scene.traverse((object) => {
             if (!(object instanceof THREE.Mesh)) return;
             if (!seenGeos.has(object.geometry)) {
               seenGeos.add(object.geometry);
               geometries.push(object.geometry);
             }
-            const mats = Array.isArray(object.material) ? object.material : [object.material];
-            for (const mat of mats) {
-              if (seenMats.has(mat)) continue;
-              seenMats.add(mat);
-              const physMat = toWetPhysical(mat);
-              materials.push(physMat);
-              const looksLikeEye = /eye/i.test(object.name) || /eye/i.test(mat.name);
-              if (looksLikeEye && physMat instanceof THREE.MeshPhysicalMaterial) {
-                physMat.emissive = new THREE.Color(1.0, 0.14, 0.07);
-                physMat.emissiveIntensity = 5.5;
-                physMat.toneMapped = false;
-                physMat.needsUpdate = true;
-              }
+            const isEyeMesh = /eye/i.test(object.name);
+            if (Array.isArray(object.material)) {
+              object.material = object.material.map((mat) => convertMaterial(mat, isEyeMesh));
+            } else if (object.material) {
+              object.material = convertMaterial(object.material, isEyeMesh);
             }
           });
           this.gltfTemplates[kind] = {
@@ -1317,16 +1339,14 @@ export class EnemyManager {
     let actions: EnemyEntity['actions'] = {};
     let sharedTemplateMaterials = false;
 
-    const templateKind: 'walker' | 'runner' | 'brute' | null = boss
-      ? 'brute'
-      : kind === 'walker' || kind === 'runner' || kind === 'brute'
-        ? kind
-        : null;
+    const templateKind: EnemyKind | null = boss ? 'brute' : kind;
     const template = templateKind ? this.gltfTemplates[templateKind] : undefined;
     if (template) {
       const model = cloneSkeleton(template.scene) as THREE.Object3D;
       model.scale.setScalar(template.scale * bossScale);
       model.position.y = template.yOffset * bossScale;
+      // Authored +Z forward (glTF convention) while gameplay forward is -Z.
+      model.rotation.y = Math.PI;
       model.traverse((object) => {
         if (object instanceof THREE.Mesh) {
           object.castShadow = true;
@@ -2411,7 +2431,7 @@ export class EnemyManager {
     this.engine.scene.remove(this.root);
     this.root.clear();
     // Template assets are shared by all clone instances and disposed once.
-    for (const key of Object.keys(this.gltfTemplates) as Array<'walker' | 'runner' | 'brute'>) {
+    for (const key of Object.keys(this.gltfTemplates) as EnemyKind[]) {
       const template = this.gltfTemplates[key];
       if (!template) continue;
       for (const geometry of template.geometries) geometry.dispose();

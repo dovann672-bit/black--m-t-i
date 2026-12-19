@@ -7,6 +7,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { SSRPass } from 'three/addons/postprocessing/SSRPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import type { Pass } from 'three/addons/postprocessing/Pass.js';
 import type { SettingsData } from './Settings';
 
 const UE5CinematicShader = {
@@ -125,16 +126,25 @@ const UE5CinematicShader = {
       float dirt = smoothstep(0.78, 0.99, length(c));
       color *= mix(1.0, 0.72, dirt * (0.4 + 0.6 * edge));
 
-      // Depth of field: bokeh around the focus point (weapon edges / ADS center).
+      // Depth of field (ADS bokeh): the focus point stays razor sharp and defocus grows
+      // with distance from it, so the reticle centre is never blurred while the periphery is.
       if (uDoF > 0.001) {
         vec2 focusPoint = uFocus;
-        float dFocus = length(uv - focusPoint);
-        float dofRadius = uDoF * (1.0 - dFocus) * 0.09;
-        if (dofRadius > 0.001) {
-          vec2 off = vec2(dofRadius * 0.5, dofRadius * 0.28);
-          vec4 blurred = texture2D(tDiffuse, uv + off) + texture2D(tDiffuse, uv - off) + texture2D(tDiffuse, uv + vec2(-off.x, off.y)) + texture2D(tDiffuse, uv - vec2(-off.x, off.y));
-          vec4 avg = blurred * 0.25;
-          float dofMix = smoothstep(0.0, dofRadius, dFocus);
+        float dFocus = length((uv - focusPoint) * vec2(min(aspect, 1.6), 1.0));
+        float dofRadius = uDoF * smoothstep(0.08, 0.62, dFocus) * 0.085;
+        if (dofRadius > 0.0005) {
+          vec2 off = vec2(dofRadius * 0.55, dofRadius * 0.42);
+          vec4 blurred =
+            texture2D(tDiffuse, uv + off) +
+            texture2D(tDiffuse, uv - off) +
+            texture2D(tDiffuse, uv + vec2(-off.x, off.y)) +
+            texture2D(tDiffuse, uv + vec2(off.x, -off.y)) +
+            texture2D(tDiffuse, uv + vec2(off.x * 1.85, 0.0)) * 0.5 +
+            texture2D(tDiffuse, uv - vec2(off.x * 1.85, 0.0)) * 0.5 +
+            texture2D(tDiffuse, uv + vec2(0.0, off.y * 1.85)) * 0.5 +
+            texture2D(tDiffuse, uv - vec2(0.0, off.y * 1.85)) * 0.5;
+          vec4 avg = blurred / 6.0;
+          float dofMix = smoothstep(0.1, 0.55, dFocus) * 0.92;
           color = mix(color, avg.rgb, dofMix);
         }
       }
@@ -155,8 +165,8 @@ const UE5CinematicShader = {
       float grain = hash21(uv * uResolution + fract(uTime) * 91.7) - 0.5;
       color += grain * 0.038 * uGrain;
 
-      float scan = sin((uv.y * uResolution.y) * 1.2 + uTime * 3.0) * 0.5 + 0.5;
-      color *= 1.0 - scan * 0.006 * uGrain;
+      // NOTE: the old 1-pixel scanline sine was removed — at 2× HiDPI it aliased into a
+      // crawling moiré pattern. Film grain + vignette carry the analog texture instead.
 
       color += vec3(0.52, 0.65, 0.9) * uFlash * 0.1;
       color.r *= 1.012;
@@ -177,7 +187,11 @@ export class PostProcessing {
   private ssrPass: SSRPass | null = null;
   private smaaPass: SMAAPass | null = null;
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
+  private reflectiveMeshes: THREE.Mesh[] = [];
+  private width = 1;
+  private height = 1;
   private damage = 0;
   private lowHP = 0;
   private flash = 0;
@@ -193,8 +207,11 @@ export class PostProcessing {
     settings: SettingsData,
   ) {
     this.renderer = renderer;
+    this.scene = scene;
     this.camera = camera;
     this.settings = settings;
+    this.width = Math.max(1, window.innerWidth);
+    this.height = Math.max(1, window.innerHeight);
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     const target = new THREE.WebGLRenderTarget(size.x, size.y, {
       type: THREE.HalfFloatType,
@@ -205,64 +222,98 @@ export class PostProcessing {
     target.texture.colorSpace = THREE.LinearSRGBColorSpace;
     this.composer = new EffectComposer(renderer, target);
     this.composer.setPixelRatio(renderer.getPixelRatio());
-    this.composer.setSize(window.innerWidth, window.innerHeight);
+    this.composer.setSize(this.width, this.height);
 
     this.renderPass = new RenderPass(scene, camera);
     this.composer.addPass(this.renderPass);
 
-    // Screen-Space Ambient Occlusion (UE5 Mode): grounds motorbike, stool and building corners.
-    if (settings.gtao) {
-      this.gtaoPass = new GTAOPass(scene, camera, window.innerWidth, window.innerHeight);
-      this.composer.addPass(this.gtaoPass);
-    }
-
-    // Screen-space reflections for wet road / puddle mirroring (planarReflections toggle).
-    if (settings.planarReflections) {
-      this.ssrPass = new SSRPass({
-        renderer,
-        scene,
-        camera,
-        width: window.innerWidth,
-        height: window.innerHeight,
-        selects: null,
-        groundReflector: null,
-      });
-      this.composer.addPass(this.ssrPass);
-    }
-
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.55, 0.45, 0.78);
-    this.bloomPass.enabled = settings.bloom;
+    // Base chain: RenderPass → [GTAO] → [SSR] → Bloom → UE5 cinematic → [SMAA] → OutputPass.
+    // Optional UE5 passes are created lazily by applySettings() so runtime toggles work.
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(this.width, this.height), 0.55, 0.45, 0.78);
     this.composer.addPass(this.bloomPass);
 
     // Custom UE5 cinematic pass: ACES grade, lens dirt, depth of field, chromatic aberration.
     this.ue5CinematicPass = new ShaderPass(UE5CinematicShader);
-    this.ue5CinematicPass.uniforms.uLensRain.value = settings.lensRain ? 1 : 0;
     this.composer.addPass(this.ue5CinematicPass);
-
-    // SMAA anti-aliasing (optional, must run before OutputPass).
-    if (settings.msaa) {
-      this.smaaPass = new SMAAPass();
-      this.composer.addPass(this.smaaPass);
-    }
 
     this.outputPass = new OutputPass();
     this.composer.addPass(this.outputPass);
-    this.setSize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
+
+    this.applySettings(settings);
   }
 
   applySettings(settings: SettingsData): void {
     this.settings = settings;
     this.bloomPass.enabled = settings.bloom;
-    if (this.gtaoPass) this.gtaoPass.enabled = settings.gtao;
-    if (this.ssrPass) this.ssrPass.enabled = settings.planarReflections;
-    if (this.smaaPass) this.smaaPass.enabled = settings.msaa;
+    this.syncGtao(settings.gtao);
+    this.syncSsr(settings.planarReflections);
+    this.syncSmaa(settings.msaa);
     this.ue5CinematicPass.uniforms.uLensRain.value = settings.lensRain ? 1 : 0;
     this.ue5CinematicPass.uniforms.uGrain.value = settings.quality === 'performance' ? 0.55 : 1;
+    this.setSize(this.width, this.height, this.renderer.getPixelRatio());
+  }
+
+  /** Only the wet road and puddle meshes are traced by SSR. */
+  setReflectiveMeshes(meshes: THREE.Mesh[]): void {
+    this.reflectiveMeshes = meshes;
+    if (this.ssrPass) this.ssrPass.selects = meshes;
+  }
+
+  private insertPassBefore(pass: Pass, before: Pass): void {
+    const passes = this.composer.passes;
+    const index = passes.indexOf(before);
+    if (index >= 0) passes.splice(index, 0, pass);
+    else passes.push(pass);
+  }
+
+  private syncGtao(enabled: boolean): void {
+    if (enabled && !this.gtaoPass) {
+      // Screen-Space Ambient Occlusion (UE5 Mode): grounds motorbike, stool and building corners.
+      const pass = new GTAOPass(this.scene, this.camera, this.width, this.height);
+      this.insertPassBefore(pass, this.bloomPass);
+      this.gtaoPass = pass;
+    }
+    if (this.gtaoPass) this.gtaoPass.enabled = enabled;
+  }
+
+  private syncSsr(enabled: boolean): void {
+    if (enabled && !this.ssrPass) {
+      const pass = new SSRPass({
+        renderer: this.renderer,
+        scene: this.scene,
+        camera: this.camera,
+        width: this.width,
+        height: this.height,
+        selects: this.reflectiveMeshes,
+        groundReflector: null,
+      });
+      // Trace reflections at half resolution (SSR + blur targets) while keeping the beauty
+      // copy full-res, selective rendering restricts the cost to road/puddles.
+      pass.resolutionScale = 0.5;
+      pass.maxDistance = 90;
+      pass.opacity = 0.6;
+      pass.blur = true;
+      this.insertPassBefore(pass, this.bloomPass);
+      this.ssrPass = pass;
+    }
+    if (this.ssrPass) this.ssrPass.enabled = enabled;
+  }
+
+  private syncSmaa(enabled: boolean): void {
+    if (enabled && !this.smaaPass) {
+      // SMAA anti-aliasing (must run before OutputPass).
+      const pass = new SMAAPass();
+      this.insertPassBefore(pass, this.outputPass);
+      this.smaaPass = pass;
+    }
+    if (this.smaaPass) this.smaaPass.enabled = enabled;
   }
 
   setSize(width: number, height: number, pixelRatio: number): void {
+    this.width = Math.max(1, width);
+    this.height = Math.max(1, height);
     this.composer.setPixelRatio(pixelRatio);
-    this.composer.setSize(Math.max(1, width), Math.max(1, height));
+    this.composer.setSize(this.width, this.height);
     const buffer = new THREE.Vector2();
     this.renderer.getDrawingBufferSize(buffer);
     this.ue5CinematicPass.uniforms.uResolution.value.set(buffer.x, buffer.y);

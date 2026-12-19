@@ -77,6 +77,15 @@ void main() {
 }
 `;
 
+/** Hard ceiling for the device pixel ratio (Ultra 1.25× on a 2× HiDPI screen stays ≤ 2.0). */
+const MAX_PIXEL_RATIO = 2;
+/** Half-size of the sun's orthographic shadow frustum, which tracks the player/camera. */
+const SHADOW_HALF_EXTENT = 34;
+/** World-space offset from the shadow focus point to the sun; keeps the light direction fixed. */
+const SUN_OFFSET = new THREE.Vector3(-55, 78, -42);
+const SUN_BACK_DISTANCE = SUN_OFFSET.length();
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+
 /**
  * Owns the renderer, camera, scene, storm lighting and the procedural HDR
  * environment. The environment is generated from the same storm sky that the
@@ -104,6 +113,10 @@ export class Engine {
   private height = 1;
   private lightning = 0;
   private disposed = false;
+  private readonly shadowBack = SUN_OFFSET.clone().normalize();
+  private readonly shadowRight = new THREE.Vector3();
+  private readonly shadowUp = new THREE.Vector3();
+  private readonly shadowFocus = new THREE.Vector3();
 
   constructor(container: HTMLElement, settings: SettingsData) {
     this.settings = settings;
@@ -119,7 +132,7 @@ export class Engine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2) * settings.resolutionScale);
+    this.renderer.setPixelRatio(this.computePixelRatio(settings.resolutionScale));
     container.appendChild(this.renderer.domElement);
     this.renderer.domElement.className = 'game-canvas';
 
@@ -146,12 +159,14 @@ export class Engine {
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.camera.near = 1;
     this.sun.shadow.camera.far = 240;
-    this.sun.shadow.camera.left = -92;
-    this.sun.shadow.camera.right = 92;
-    this.sun.shadow.camera.top = 92;
-    this.sun.shadow.camera.bottom = -92;
+    this.sun.shadow.camera.left = -SHADOW_HALF_EXTENT;
+    this.sun.shadow.camera.right = SHADOW_HALF_EXTENT;
+    this.sun.shadow.camera.top = SHADOW_HALF_EXTENT;
+    this.sun.shadow.camera.bottom = -SHADOW_HALF_EXTENT;
+    this.sun.shadow.camera.updateProjectionMatrix();
     this.sun.shadow.bias = -0.00045;
     this.sun.shadow.normalBias = 0.035;
+    this.updateSunShadowFrustum();
     this.scene.add(this.sun);
     this.scene.add(this.sun.target);
 
@@ -258,10 +273,39 @@ export class Engine {
     this.renderer.toneMappingExposure = settings.quality === 'performance' ? 1.05 : 1.15;
   }
 
+  private computePixelRatio(scale: number): number {
+    const dpr = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
+    return Math.min(MAX_PIXEL_RATIO, Math.max(0.5, dpr * scale));
+  }
+
   setResolutionScale(scale: number): void {
     this.resolutionScale = Math.min(1.25, Math.max(0.5, scale));
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2) * this.resolutionScale);
+    this.renderer.setPixelRatio(this.computePixelRatio(this.resolutionScale));
     this.renderer.setSize(this.width, this.height, false);
+  }
+
+  /**
+   * Keeps the sun's orthographic shadow map centred on the player/camera with a tight 68 m
+   * frustum (≈ 3× the texel density of the old 184 m box) and snaps it to the texel grid in
+   * light space so moving shadows do not shimmer.
+   */
+  private updateSunShadowFrustum(): void {
+    const cam = this.camera.position;
+    this.shadowFocus.set(cam.x, 0, cam.z);
+    const mapSize = Math.max(1, this.sun.shadow.mapSize.x || 2048);
+    const texel = (SHADOW_HALF_EXTENT * 2) / mapSize;
+    this.shadowRight.crossVectors(WORLD_UP, this.shadowBack).normalize();
+    this.shadowUp.crossVectors(this.shadowBack, this.shadowRight).normalize();
+    const rx = Math.round(this.shadowFocus.dot(this.shadowRight) / texel) * texel;
+    const uy = Math.round(this.shadowFocus.dot(this.shadowUp) / texel) * texel;
+    const along = this.shadowFocus.dot(this.shadowBack);
+    this.sun.target.position
+      .set(0, 0, 0)
+      .addScaledVector(this.shadowRight, rx)
+      .addScaledVector(this.shadowUp, uy)
+      .addScaledVector(this.shadowBack, along);
+    this.sun.position.copy(this.shadowBack).multiplyScalar(SUN_BACK_DISTANCE).add(this.sun.target.position);
+    this.sun.target.updateMatrixWorld();
   }
 
   getResolutionScale(): number {
@@ -290,6 +334,8 @@ export class Engine {
   }
 
   update(dt: number, elapsed: number): void {
+    // Follow the player so the high-resolution shadow frustum stays sharp nearby.
+    this.updateSunShadowFrustum();
     this.lightning *= Math.exp(-dt * 6.2);
     if (this.lightning < 0.001) this.lightning = 0;
     const flash = this.lightning;

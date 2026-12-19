@@ -336,6 +336,7 @@ export class Game {
     this.audio = new AudioManager();
     this.input = new Input(this.engine.renderer.domElement);
     this.map = new OpenMapBuilder(this.engine);
+    this.post.setReflectiveMeshes(this.map.reflectiveMeshes);
     this.weather = new WeatherSystem(this.engine, this.audio);
     this.enemies = new EnemyManager(this.engine, this.map, this.audio);
     this.initialInteractables = this.map.getInteractables().map((item) => ({ id: item.id, active: item.active }));

@@ -1,6 +1,6 @@
 # BLACK RAIN: ĐÊM PHỐ CŨ
 
-Game sinh tồn kinh dị góc nhìn thứ nhất (FPS) trên trình duyệt, xây dựng bằng **Three.js**, **Vite** và **TypeScript**. Bối cảnh đặt tại **Khu Cách Ly Số 7** — một khu phố cổ Sài Gòn ngập mưa trong đêm mất điện, với toàn bộ kết cấu vật liệu, bản đồ, vũ khí, hiệu ứng thời tiết, hậu kỳ và âm thanh được tạo **procedural 100%** (không phụ thuộc tài nguyên ngoài).
+Game sinh tồn kinh dị góc nhìn thứ nhất (FPS) trên trình duyệt, xây dựng bằng **Three.js**, **Vite** và **TypeScript**. Bối cảnh đặt tại **Khu Cách Ly Số 7** — một khu phố cổ Sài Gòn ngập mưa trong đêm mất điện, với bản đồ, hiệu ứng thời tiết, hậu kỳ và âm thanh được tạo **procedural**, cùng bộ **asset 3D PBR `.glb`** (sinh vật, prop môi trường, vũ khí) theo phong cách UE5 trong `public/models/`.
 
 ---
 
@@ -37,8 +37,8 @@ Game sinh tồn kinh dị góc nhìn thứ nhất (FPS) trên trình duyệt, x�
   - Biểu đồ so sánh thông số, hồ sơ bán kính tiếng động và nút **Nghe thử** tiếng súng (kèm biến thể giảm thanh).
 
 ### Sinh vật & AI
-- 5 biến thể sinh vật procedural có khớp xương: **Walker**, **Runner**, **Brute**, **Spitter** (phun axit tầm xa), **Stalker** (tàng hình tiếp cận) và **Chỉ Huy Đột Biến** (Boss).
-- Hỗ trợ tùy chọn nạp mô hình `.glb` ngoài (`zombie_walker_vn.glb`, `zombie_runner_vn.glb`, `zombie_brute_vn.glb`) trong `public/models/` kèm tự động fallback về mô hình procedural nếu không có tệp.
+- 5 biến thể sinh vật có khớp xương: **Walker**, **Runner**, **Brute**, **Spitter** (phun axit tầm xa), **Stalker** (tàng hình tiếp cận) và **Chỉ Huy Đột Biến** (Boss).
+- Nạp mô hình `.glb` PBR trong `public/models/` (`zombie_walker_vn.glb`, `zombie_runner_vn.glb`, `zombie_brute_vn.glb`, `zombie_spitter_vn.glb`, `zombie_stalker_vn.glb`) với animation `Idle` / `Walk` / `Attack`, lớp phủ ướt clearcoat, mắt đỏ phát sáng và tự động fallback về mô hình procedural nếu thiếu tệp.
 - Headshot 2× sát thương, hiệu ứng khựng (stagger), tia máu và xác tan biến.
 
 ### Cài đặt đồ họa & Âm thanh Web Audio
@@ -102,7 +102,7 @@ npm run preview
 ├── .github/workflows/deploy.yml   # Workflow tự động build & deploy GitHub Pages
 ├── public/
 │   ├── .nojekyll
-│   └── models/                    # (Tùy chọn) Đặt zombie_*_vn.glb tại đây
+│   └── models/                    # 19 asset .glb PBR (5 zombie, 9 prop, 2 biển hiệu, 4 vũ khí)
 ├── src/
 │   ├── core/
 │   │   └── SpatialHash.ts         # Phân vùng không gian cho va chạm & AI
@@ -146,11 +146,42 @@ npm run preview
 
 ---
 
-## Mô hình `.glb` tùy chọn
+## Bộ Asset 3D `.glb` (`public/models/`)
 
-Nếu muốn thay thế mô hình zombie procedural bằng mô hình 3D riêng, hãy đặt các tệp sau vào `public/models/`:
-- `zombie_walker_vn.glb`
-- `zombie_runner_vn.glb`
-- `zombie_brute_vn.glb`
+Toàn bộ asset được đóng gói nhị phân glTF 2.0 (+Y Up, texture nhúng JPEG: BaseColor sRGB, Normal OpenGL, ORM đóng gói AO/Roughness/Metallic, Emissive), dùng `MeshPhysicalMaterial` có lớp phủ ướt `KHR_materials_clearcoat` (`clearcoatRoughness` 0.08–0.28), hướng mặt/nòng `+Z` theo quy ước glTF.
 
-Mỗi tệp nên chứa animation clip có tên chứa `Idle`, `Walk` và `Attack`. Nếu không có tệp trong `public/models/`, game tự động sử dụng mô hình procedural mặc định mà không phát sinh lỗi.
+### Sinh vật — tự động nạp bởi `EnemyManager`
+Mỗi tệp có 3 clip `Idle`, `Walk`, `Attack`, mắt là mesh/material riêng chứa `eye` (`KHR_materials_emissive_strength`, game tăng cường thành đỏ phát sáng). Nếu thiếu tệp, game tự fallback sang mô hình procedural.
+
+| Tệp | Vai trò | Chiều cao | Tris |
+| --- | --- | --- | --- |
+| `zombie_walker_vn.glb` | Walker — dân Sài Gòn cũ rách ướt | 1.71 m | ~13.0k |
+| `zombie_runner_vn.glb` | Runner — gầy gù lao nhanh | 1.67 m | ~13.8k |
+| `zombie_brute_vn.glb` | Brute (và Chỉ Huy Đột Biến, phóng to) — cơ bắp biến dị | 2.14 m | ~19.3k |
+| `zombie_spitter_vn.glb` | Spitter — phun axit tầm xa | 1.83 m | ~13.0k |
+| `zombie_stalker_vn.glb` | Stalker — tàng hình tiếp cận | 1.77 m | ~18.8k |
+
+### Prop môi trường & biển hiệu — static GLB
+Origin prop mặt đất ở tâm đáy (`min.y = 0`); riêng biển hiệu có origin tại tâm biển, mặt chữ hướng `+Z`, kèm khung, giá treo và hộp biến áp. Sẵn sàng thay dần các khối procedural trong `OpenMapBuilder.ts`.
+
+| Tệp | Mô tả | Kích thước X×Y×Z (m) | Tris |
+| --- | --- | --- | --- |
+| `prop_motorbike.glb` | Xe máy cũ dựng ven hẻm, ống xả gỉ, yên da ướt | 0.78 × 2.01 × 1.19 | 3.4k |
+| `prop_market_stall.glb` | Sạp chợ mái tôn gỉ, bạt, thùng rau quả | 3.58 × 2.82 × 2.93 | 3.8k |
+| `prop_power_pole.glb` | Cột điện ly tâm, sứ cách điện, biến áp, dây điện chằng chịt | 5.28 × 4.47 × 7.80 | 3.0k |
+| `sign_pho_dem.glb` | Bảng hiệu neon **"PHỞ ĐÊM"** | 2.50 × 0.54 × 1.57 | 0.8k |
+| `sign_tap_hoa.glb` | Bảng hiệu neon **"TIỆM TẠP HÓA"** | 2.90 × 0.58 × 1.77 | 0.8k |
+| `prop_quarantine_gate.glb` | Cổng kiểm dịch có thanh chắn, đèn cảnh báo, biển `"KHU VỰC CÁCH LY - CẤM VÀO"` | 5.61 × 1.72 × 3.69 | 3.6k |
+| `prop_sandbags.glb` | Ụ bao cát chắn đạn xếp lớp | 2.79 × 2.34 × 0.81 | 2.8k |
+| `prop_ambulance.glb` | Xe cấp cứu cũ, đèn beacon, decal | 2.58 × 5.63 × 2.83 | 3.8k |
+| `prop_med_station.glb` | Trạm quân y: lều bạt, bàn khám, tủ thuốc, biển | 4.56 × 3.80 × 3.73 | 3.9k |
+
+### Vũ khí FPS — static GLB
+Nòng hướng `+Z` (glTF), origin gần báng/cò; texture kim loại xước ướt. Sẵn sàng thay mô hình procedural trong `WeaponModels.ts`.
+
+| Tệp | Vũ khí | Dài (m) | Tris |
+| --- | --- | --- | --- |
+| `weapon_stv380.glb` | STV-380 — súng trường tấn công kiểu AK | 1.03 | 8.4k |
+| `weapon_m870.glb` | M870 — shotgun bơm chiến thuật | 1.09 | 6.4k |
+| `weapon_mpv9.glb` | MP-V9 — SMG 9mm | 0.80 | 7.2k |
+| `weapon_k54.glb` | K54 — súng ngắn bán tự động | 0.22 | 6.3k |

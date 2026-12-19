@@ -1,14 +1,17 @@
-# Thư mục đặt mô hình zombie .glb tùy chọn (không bắt buộc).
+# Bộ asset 3D .glb PBR cho BLACK RAIN: ĐÊM PHỐ CŨ (glTF 2.0 nhị phân, +Y Up).
 #
-# Game tự động dùng mô hình procedural nếu không tìm thấy tệp, vì vậy repo
-# vẫn chạy đầy đủ mà không cần bất kỳ tài nguyên ngoài nào. Nếu bạn muốn dùng
-# mô hình ngoài, hãy đặt các tệp sau vào thư mục này (đường dẫn tương đối
-# được nạp là ./models/<tên-tệp>):
+# Sinh vật (EnemyManager tự nạp ./models/<tên-tệp>; thiếu tệp sẽ fallback procedural):
+#   zombie_walker_vn.glb   — Walker,  1.71 m, ~13.0k tris, clip Idle / Walk / Attack
+#   zombie_runner_vn.glb   — Runner,  1.67 m, ~13.8k tris, clip Idle / Walk / Attack
+#   zombie_brute_vn.glb    — Brute,   2.14 m, ~19.3k tris, clip Idle / Walk / Attack
+#   zombie_spitter_vn.glb  — Spitter, 1.83 m, ~13.0k tris, clip Idle / Walk / Attack
+#   zombie_stalker_vn.glb  — Stalker, 1.77 m, ~18.8k tris, clip Idle / Walk / Attack
+#   (nhân vật hướng +Z; mắt là mesh/material riêng chứa "eye", emissive đỏ)
 #
-#   zombie_walker_vn.glb   (Idle / Walk / Attack)
-#   zombie_runner_vn.glb   (Idle / Walk / Attack)
-#   zombie_brute_vn.glb    (Idle / Walk / Attack)
-#
-# Yêu cầu: nhân vật hướng +Z (hoặc tuỳ ý, game tự xoay theo hướng di chuyển),
-# animation clip đặt tên chứa "Idle", "Walk", "Attack"; mắt phát sáng có thể
-# được thêm bằng material emissive trong tệp GLB.
+# Prop môi trường (static, origin tại tâm đáy, mặt trước +Z):
+#   prop_motorbike.glb, prop_market_stall.glb, prop_power_pole.glb,
+#   prop_quarantine_gate.glb, prop_sandbags.glb, prop_ambulance.glb, prop_med_station.glb
+# Biển hiệu neon (static, origin tại tâm biển, mặt chữ +Z):
+#   sign_pho_dem.glb ("PHỞ ĐÊM"), sign_tap_hoa.glb ("TIỆM TẠP HÓA")
+# Vũ khí FPS (static, nòng +Z, origin gần báng/cò):
+#   weapon_stv380.glb, weapon_m870.glb, weapon_mpv9.glb, weapon_k54.glb
