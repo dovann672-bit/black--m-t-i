@@ -14,7 +14,7 @@ function describeError(error: unknown): string {
   return String(error);
 }
 
-function showFatal(message: string, detail: string): void {
+function showFatal(titleText: string, messageText: string, detailText = ''): void {
   const loading = byId('loading-screen');
   if (loading) loading.remove();
 
@@ -22,15 +22,11 @@ function showFatal(message: string, detail: string): void {
   const msg = byId('fatal-message');
   const box = byId('fatal-detail');
   const screen = byId('fatal-screen');
-  if (title && message) title.textContent = message;
-  if (msg && detail) msg.textContent = detail;
+  if (title && titleText) title.textContent = titleText;
+  if (msg && messageText) msg.textContent = messageText;
   if (box) {
-    if (detail) {
-      box.textContent = detail;
-      box.hidden = false;
-    } else {
-      box.hidden = true;
-    }
+    box.textContent = detailText;
+    box.hidden = !detailText;
   }
   if (screen) screen.hidden = false;
 }
@@ -94,7 +90,7 @@ function boot(): void {
     const detail = describeError(error);
     const webglHint =
       'Không thể khởi tạo WebGL2. Hãy bật tăng tốc phần cứng trong trình duyệt, cập nhật driver đồ họa hoặc thử Chrome / Edge / Firefox bản mới nhất, sau đó tải lại trang.';
-    showFatal('Không thể khởi động game', `${webglHint} (${detail})`);
+    showFatal('Không thể khởi động game', webglHint, detail);
   }
 }
 
