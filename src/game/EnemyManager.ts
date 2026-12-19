@@ -52,8 +52,10 @@ export interface EnemyEntity {
   ownedMaterials: THREE.Material[];
   sharedTemplateMaterials: boolean;
   skinMaterial: THREE.MeshStandardMaterial | null;
+  skinWetMaterial: THREE.MeshStandardMaterial | null;
   clothMaterial: THREE.MeshStandardMaterial | null;
   eyeMaterial: THREE.MeshBasicMaterial | null;
+  contactShadow: THREE.Mesh | null;
   eyeBaseColor: THREE.Color;
   position: THREE.Vector3;
   velocity: THREE.Vector3;
@@ -118,12 +120,21 @@ interface ProceduralRig {
   kneeR: THREE.Group;
   baseHunch: number;
   headBaseY: number;
+  headTiltX: number;
+  headTiltY: number;
+  headTiltZ: number;
   scale: number;
 }
 
 interface ProceduralGeo {
   box: THREE.BoxGeometry;
   sphere: THREE.SphereGeometry;
+  capsule: THREE.CapsuleGeometry;
+  torso: THREE.LatheGeometry;
+  torsoBulk: THREE.LatheGeometry;
+  coat: THREE.LatheGeometry;
+  collar: THREE.LatheGeometry;
+  disc: THREE.CircleGeometry;
 }
 
 interface GltfTemplate {
@@ -395,7 +406,87 @@ function easeOutCubic(t: number): number {
 // Procedural articulated enemy (fallback when no .glb is supplied)
 // ---------------------------------------------------------------------------
 
-function buildProceduralEnemy(
+function makeLatheGeometry(
+  profile: ReadonlyArray<readonly [number, number]>,
+  segments: number,
+  phiStart = 0,
+  phiLength = Math.PI * 2,
+): THREE.LatheGeometry {
+  const points = profile.map(([x, y]) => new THREE.Vector2(x, y));
+  const geometry = new THREE.LatheGeometry(points, segments, phiStart, phiLength);
+  // Normalise: height spans [0, 1] -> centred on the origin; radius 0.5 = full unit width.
+  geometry.translate(0, -0.5, 0);
+  return geometry;
+}
+
+// Profiles: x = radius as a fraction of full width (0.5 = full unit width), y = height fraction.
+const TORSO_PROFILE: ReadonlyArray<readonly [number, number]> = [
+  [0.0, 0.0],
+  [0.33, 0.0],
+  [0.36, 0.1],
+  [0.315, 0.3],
+  [0.365, 0.5],
+  [0.44, 0.72],
+  [0.5, 0.88],
+  [0.42, 0.955],
+  [0.205, 1.0],
+  [0.0, 1.0],
+];
+const TORSO_BULK_PROFILE: ReadonlyArray<readonly [number, number]> = [
+  [0.0, 0.0],
+  [0.3, 0.0],
+  [0.37, 0.12],
+  [0.42, 0.34],
+  [0.48, 0.56],
+  [0.55, 0.78],
+  [0.58, 0.9],
+  [0.47, 0.965],
+  [0.27, 1.0],
+  [0.0, 1.0],
+];
+// Open-front partial lathe (opening centred on -Z, the character's front): tattered coat hem.
+const COAT_PROFILE: ReadonlyArray<readonly [number, number]> = [
+  [0.5, 0.0],
+  [0.475, 0.07],
+  [0.455, 0.24],
+  [0.43, 0.46],
+  [0.385, 0.74],
+  [0.35, 1.0],
+];
+const COAT_OPENING = 1.2;
+const COAT_PHI_START = Math.PI + COAT_OPENING * 0.5;
+const COAT_PHI_LENGTH = Math.PI * 2 - COAT_OPENING;
+// Raised stand-up collar around the back/sides of the neck, open at the throat.
+const COLLAR_PROFILE: ReadonlyArray<readonly [number, number]> = [
+  [0.3, 0.0],
+  [0.345, 0.42],
+  [0.48, 1.0],
+];
+const COLLAR_OPENING = 1.15;
+const COLLAR_PHI_START = Math.PI + COLLAR_OPENING * 0.5;
+const COLLAR_PHI_LENGTH = Math.PI * 2 - COLLAR_OPENING;
+
+export function createProceduralGeo(): ProceduralGeo {
+  // Shared unit geometries (scaled per body part; kept low-poly for crowds).
+  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const sphereGeo = new THREE.SphereGeometry(0.5, 12, 9);
+  const capsuleGeo = new THREE.CapsuleGeometry(0.5, 1, 3, 8);
+  capsuleGeo.scale(1, 0.5, 1); // Unit bounding box (width 1, height 1, depth 1) with rounded caps.
+  const discGeo = new THREE.CircleGeometry(0.5, 20);
+  discGeo.rotateX(-Math.PI / 2);
+  return {
+    box: boxGeo,
+    sphere: sphereGeo,
+    capsule: capsuleGeo,
+    torso: makeLatheGeometry(TORSO_PROFILE, 12),
+    torsoBulk: makeLatheGeometry(TORSO_BULK_PROFILE, 12),
+    coat: makeLatheGeometry(COAT_PROFILE, 12, COAT_PHI_START, COAT_PHI_LENGTH),
+    collar: makeLatheGeometry(COLLAR_PROFILE, 10, COLLAR_PHI_START, COLLAR_PHI_LENGTH),
+    disc: discGeo,
+  };
+}
+
+export function buildProceduralEnemy(
   kind: EnemyKind,
   cfg: KindConfig,
   boss: boolean,
@@ -405,38 +496,118 @@ function buildProceduralEnemy(
   const root = new THREE.Group();
   root.name = `ENEMY_${kind}${boss ? '_BOSS' : ''}`;
   const height = boss ? (BOSS_OVERRIDES.height ?? cfg.height) : cfg.height;
-  const s = height / 1.8 * (kind === 'runner' || kind === 'stalker' ? 0.985 : 1);
+  const s = (height / 1.8) * (kind === 'runner' || kind === 'stalker' ? 0.985 : 1);
   const bulk = cfg.bulk;
+
+  const isBrute = kind === 'brute'; // includes the boss (resolved to brute)
+  const isLean = kind === 'runner' || kind === 'stalker';
+  const isRunner = kind === 'runner';
+  const isStalker = kind === 'stalker';
+  const isSpitter = kind === 'spitter';
+  const isBare = isBrute || isSpitter;
+
+  // Per-spawn variation: silhouette diversity only (hitboxes stay driven by cfg).
+  const frame = 0.93 + Math.random() * 0.14;
+  const depthVar = 0.92 + Math.random() * 0.16;
+  const limbVar = 0.95 + Math.random() * 0.1;
+  const headTiltZ = (Math.random() - 0.5) * 0.34 * (isBrute ? 0.7 : 1);
+  const headTiltY = (Math.random() - 0.5) * 0.3;
+  const headTiltX = (Math.random() - 0.5) * 0.18;
+  const humpSide: -1 | 1 = boss ? -1 : Math.random() < 0.5 ? -1 : 1;
+
+  // Accessory rolls (kept light so the silhouette reads clearly at night).
+  const wearRoll = Math.random();
+  const wearHelmet = boss
+    ? true
+    : isSpitter
+      ? false
+      : isBrute
+        ? wearRoll < 0.35
+        : isLean
+          ? wearRoll < 0.14
+          : wearRoll < 0.4;
+  const wearCap = !wearHelmet && !isSpitter && Math.random() < (isLean ? 0.5 : 0.4);
+  const wearBackpack = boss ? true : Math.random() < (isBrute ? 0.45 : isRunner || isStalker ? 0.12 : isSpitter ? 0 : 0.34);
+  const wearSatchel = boss ? true : !isSpitter && Math.random() < (isBrute ? 0.5 : 0.42);
+  const hasCoat = boss
+    ? true
+    : Math.random() < (isBrute ? 0.95 : isSpitter ? 0.6 : isLean ? 0.72 : 0.85);
+  const hasCollar = boss || isBrute ? true : Math.random() < (isSpitter ? 0.65 : 0.95);
+  const hasPouch = boss || isBrute || Math.random() < 0.35;
+
   const skinMap = textures.createSkin();
   const clothMap =
     cfg.clothMap === 'camo' ? textures.createCamo() : cfg.clothMap === 'plaid' ? textures.createPlaid() : null;
+  const clothBump = clothMap ?? skinMap;
 
+  // Wet night-look PBR: glossy wet skin on head/shoulders/knuckles, damp cloth,
+  // soaked boots and cold scrap metal that picks up the streetlights and lightning.
+  const skinTint = new THREE.Color(cfg.skinTint);
+  const wetTint = skinTint.clone().lerp(new THREE.Color(0xd0dccb), 0.12);
   const skin = new THREE.MeshStandardMaterial({
     map: skinMap,
-    color: cfg.skinTint,
-    roughness: 0.62,
-    metalness: 0.02,
-    envMapIntensity: 0.55,
+    bumpMap: skinMap,
+    bumpScale: 0.02,
+    color: skinTint,
+    roughness: 0.52,
+    metalness: 0.04,
+    envMapIntensity: 0.6,
+  });
+  const skinWet = new THREE.MeshStandardMaterial({
+    map: skinMap,
+    bumpMap: skinMap,
+    bumpScale: 0.012,
+    color: wetTint,
+    roughness: 0.34,
+    metalness: 0.07,
+    envMapIntensity: 1.0,
   });
   const cloth = new THREE.MeshStandardMaterial({
     map: clothMap,
+    bumpMap: clothBump,
+    bumpScale: 0.024,
     color: clothMap ? cfg.clothColor : new THREE.Color(cfg.clothColor),
-    roughness: 0.86,
-    metalness: 0.02,
-    envMapIntensity: 0.4,
+    roughness: 0.66,
+    metalness: 0.03,
+    envMapIntensity: 0.55,
+    side: THREE.DoubleSide,
   });
   const pants = new THREE.MeshStandardMaterial({
+    bumpMap: skinMap,
+    bumpScale: 0.014,
     color: cfg.pantsColor,
-    roughness: 0.88,
-    metalness: 0.03,
-    envMapIntensity: 0.35,
+    roughness: 0.68,
+    metalness: 0.04,
+    envMapIntensity: 0.5,
+  });
+  const gear = new THREE.MeshStandardMaterial({
+    bumpMap: skinMap,
+    bumpScale: 0.03,
+    color: 0x26221c,
+    roughness: 0.5,
+    metalness: 0.12,
+    envMapIntensity: 0.7,
+  });
+  const metalPalette = [0x4b5a4d, 0x465056, 0x5a4f3c, 0x40474a];
+  const metalTint = isBrute
+    ? boss
+      ? 0x3b4247
+      : metalPalette[Math.floor(Math.random() * metalPalette.length)] ?? 0x4b5a4d
+    : 0x4b5a4d;
+  const metal = new THREE.MeshStandardMaterial({
+    bumpMap: skinMap,
+    bumpScale: 0.026,
+    color: metalTint,
+    roughness: 0.36,
+    metalness: 0.72,
+    envMapIntensity: 1.1,
   });
   const eye = new THREE.MeshBasicMaterial({
     color: new THREE.Color(cfg.eyeColor[0], cfg.eyeColor[1], cfg.eyeColor[2]),
     toneMapped: false,
     fog: false,
   });
-  const materials: ProceduralMaterials = { skin, cloth, pants, eye };
+  const materials: ProceduralMaterials = { skin, skinWet, cloth, pants, gear, metal, eye };
 
   const addPart = (
     parent: THREE.Object3D,
@@ -462,76 +633,292 @@ function buildProceduralEnemy(
     return mesh;
   };
 
-  const legU = 0.42 * s;
-  const legL = 0.42 * s;
-  const footH = 0.06 * s;
+  // Kind-specific proportions (runner/stalker: long arms & legs, narrow torso; brute/boss: massive frame).
+  const legScale = isSpitter ? 0.93 : isLean ? 1.03 : 1;
+  const armScale = (isStalker ? 1.18 : isRunner ? 1.1 : isBrute ? 1.03 : isSpitter ? 0.92 : 1) * limbVar;
+  const legU = 0.42 * s * legScale * limbVar;
+  const legL = 0.42 * s * legScale * limbVar;
+  const footH = 0.065 * s;
   const hipY = legU + legL + footH;
-  const torsoH = 0.54 * s;
-  const torsoW = 0.44 * s * bulk;
-  const torsoD = 0.24 * s * bulk;
-  const shoulderX = torsoW * 0.5 + 0.055 * s * bulk;
-  const armU = 0.29 * s;
-  const armL = 0.29 * s;
-  const armW = 0.11 * s * (0.82 + bulk * 0.3);
-  const hipX = 0.105 * s * bulk;
-  const legW = 0.155 * s * (0.78 + bulk * 0.28);
+  const torsoH = 0.56 * s;
+  const torsoW = 0.46 * s * bulk * frame * (isLean ? 0.9 : 1);
+  const torsoD = 0.26 * s * bulk * depthVar * (isLean ? 0.92 : 1);
+  const shoulderX = torsoW * (isBare ? 0.56 : 0.5) + (isBare ? 0.02 : 0.04) * s * bulk;
+  const armU = 0.29 * s * armScale;
+  const armL = 0.29 * s * armScale;
+  const armW = 0.115 * s * (0.78 + bulk * 0.3);
+  const hipX = 0.108 * s * bulk;
+  const legW = 0.162 * s * (0.76 + bulk * 0.28);
   const headR = cfg.headRadius * (boss ? height / cfg.height : 1);
+  const neckW = headR * 1.18 + 0.015 * s * bulk;
 
-  // Pelvis
-  addPart(root, pants, torsoW * 0.86, 0.16 * s, torsoD * 0.9, 0, hipY + 0.01 * s, 0);
+  // Rounded pelvis / hips instead of a box.
+  addPart(root, pants, torsoW * 0.86, 0.2 * s, torsoD * 1.0, 0, hipY + 0.01 * s, 0, 0, 0, 0, geo.sphere);
 
-  // Torso group (pivot at hips so it can lean / lunge)
+  // Torso group (pivot at hips so it can lean / lunge — unchanged rig contract).
   const torso = new THREE.Group();
   torso.position.set(0, hipY, 0);
   torso.rotation.x = cfg.hunch;
   root.add(torso);
-  addPart(torso, cloth, torsoW, torsoH, torsoD, 0, torsoH * 0.5, 0);
-  // Shoulder ridge
-  addPart(torso, cloth, torsoW * 1.12, 0.11 * s, torsoD * 1.04, 0, torsoH * 0.9, 0);
-  // Chest / belly bulge
-  if (kind === 'brute' || boss || kind === 'spitter') {
-    const bulge = kind === 'spitter' ? 1.18 : 1.1;
-    addPart(torso, kind === 'spitter' ? skin : cloth, torsoW * bulge, torsoH * 0.62, torsoD * bulge, 0, torsoH * 0.44, -torsoD * 0.12, 0, 0, 0, geo.sphere);
+
+  // Main torso: lathe profile with broad shoulders and a pinched waist (bulk profile for heavy kinds).
+  const baseTorsoMat = isBare ? skin : cloth;
+  addPart(torso, baseTorsoMat, torsoW, torsoH, torsoD * 1.04, 0, torsoH * 0.5, 0, 0, 0, 0, isBare ? geo.torsoBulk : geo.torso);
+
+  // Thick wet waistband / belt (squashed lathe ring so it follows the torso curve).
+  addPart(torso, gear, torsoW * 0.82, 0.085 * s, torsoD * 1.08, 0, torsoH * 0.075, 0, 0, 0, 0, geo.torso);
+
+  // Asymmetric hunched shoulder mass / brute hump (wet skin catches streetlights & lightning).
+  if (isBrute) {
+    const hump = boss ? 1.12 : 1;
+    addPart(
+      torso,
+      skinWet,
+      torsoW * 0.68 * hump,
+      torsoH * 0.48 * hump,
+      torsoD * 1.28,
+      humpSide * torsoW * 0.22,
+      torsoH * 0.93,
+      torsoD * 0.26,
+      0.12,
+      humpSide * 0.1,
+      humpSide * -0.22,
+      geo.sphere,
+    );
+    addPart(
+      torso,
+      skinWet,
+      torsoW * 0.42,
+      torsoH * 0.3,
+      torsoD * 0.82,
+      humpSide * torsoW * 0.33,
+      torsoH * 1.03,
+      torsoD * 0.12,
+      0,
+      0,
+      humpSide * -0.3,
+      geo.sphere,
+    );
+  } else {
+    addPart(
+      torso,
+      isSpitter ? skinWet : cloth,
+      torsoW * 0.46,
+      torsoH * 0.3,
+      torsoD * 0.86,
+      humpSide * torsoW * 0.25,
+      torsoH * 0.93,
+      torsoD * 0.22,
+      0,
+      0,
+      humpSide * -0.2,
+      geo.sphere,
+    );
   }
-  if (kind === 'brute' || boss) {
-    addPart(torso, skin, torsoW * 1.02, torsoH * 0.42, torsoD * 0.72, 0, torsoH * 0.78, torsoD * 0.62, 0.3, 0, 0, geo.sphere);
-  }
-  if (kind === 'spitter') {
+  // Dropped/raised trapezius on the opposite side completes the uneven silhouette.
+  addPart(
+    torso,
+    isBare ? skinWet : cloth,
+    torsoW * 0.38,
+    torsoH * 0.2,
+    torsoD * 0.74,
+    -humpSide * torsoW * 0.27,
+    torsoH * 0.92,
+    0,
+    0,
+    0,
+    humpSide * 0.16,
+    geo.sphere,
+  );
+
+  // Chest / belly masses.
+  if (isBrute) {
+    const belly = boss ? 1.05 : 1;
+    addPart(torso, skin, torsoW * 0.86 * belly, torsoH * 0.46, torsoD * 1.12, 0, torsoH * 0.35, -torsoD * 0.12, 0, 0, 0, geo.sphere);
+    addPart(torso, skinWet, torsoW * 0.46, torsoH * 0.36, torsoD * 0.64, -torsoW * 0.2, torsoH * 0.74, -torsoD * 0.34, 0.06, 0, -0.14, geo.sphere);
+    addPart(torso, skinWet, torsoW * 0.46, torsoH * 0.36, torsoD * 0.64, torsoW * 0.2, torsoH * 0.74, -torsoD * 0.34, 0.06, 0, 0.14, geo.sphere);
+  } else if (isSpitter) {
+    addPart(torso, skin, torsoW * 1.1, torsoH * 0.56, torsoD * 1.16, 0, torsoH * 0.38, -torsoD * 0.24, 0, 0, 0, geo.sphere);
     for (let i = 0; i < 3; i++) {
-      addPart(torso, skin, torsoW * 0.3, torsoH * 0.22, torsoD * 0.3, (i - 1) * torsoW * 0.24, torsoH * 0.62 + (i % 2) * 0.08 * s, torsoD * 0.45, 0, 0, 0, geo.sphere);
+      addPart(
+        torso,
+        skinWet,
+        torsoW * 0.3,
+        torsoH * 0.24,
+        torsoD * 0.36,
+        (i - 1) * torsoW * 0.26,
+        torsoH * (0.66 - (i % 2) * 0.18),
+        -torsoD * 0.5,
+        0,
+        0,
+        0,
+        geo.sphere,
+      );
     }
   }
-  // Rag / collar detail
-  addPart(torso, pants, torsoW * 0.5, 0.1 * s, torsoD * 1.08, 0, torsoH * 0.12, 0);
+
+  // Tattered raincoat hem / coat tail (partial lathe open at the front, twisted asymmetrically).
+  if (hasCoat) {
+    const coatW = torsoW * (boss ? 1.06 : isBrute ? 1.0 : isRunner || isStalker ? 1.12 : isSpitter ? 1.14 : 1.18);
+    const coatH = torsoH * (boss ? 0.86 : isBrute ? 0.48 : isRunner || isStalker ? 0.68 : isSpitter ? 0.52 : 0.95);
+    const coatD = torsoD * (boss ? 1.26 : isBrute ? 1.25 : isRunner || isStalker ? 1.28 : 1.34);
+    const coatY = torsoH * (boss ? 0.3 : isBrute ? 0.13 : isRunner || isStalker ? 0.18 : isSpitter ? 0.1 : 0.26);
+    let coatRY = (Math.random() - 0.5) * 0.7;
+    const coatRZ = (Math.random() - 0.5) * 0.12;
+    if (isBrute && !boss) coatRY = humpSide * (0.75 + Math.random() * 0.35);
+    if (boss) coatRY = 0.2;
+    addPart(torso, cloth, coatW, coatH, coatD, 0, coatY, 0.012 * s, -0.03, coatRY, coatRZ, geo.coat);
+    if (boss) {
+      // Second torn layer hanging from the belt line, twisted to the opposite hip.
+      addPart(torso, cloth, torsoW * 1.0, torsoH * 0.55, torsoD * 1.22, 0.01 * s, torsoH * 0.13, 0.02 * s, 0.02, -1.35, 0.08, geo.coat);
+    }
+  }
+
+  // Raised stand-up collar (open-front partial lathe around the neck).
+  if (hasCollar) {
+    addPart(
+      torso,
+      cloth,
+      torsoW * (isBrute ? 0.72 : 0.62),
+      torsoH * (boss ? 0.34 : isBrute ? 0.22 : 0.27),
+      torsoD * (isBrute ? 0.95 : 0.9),
+      0,
+      torsoH * 0.975,
+      torsoD * 0.1,
+      0.2 + (Math.random() - 0.5) * 0.08,
+      (Math.random() - 0.5) * 0.24,
+      humpSide * 0.05,
+      geo.collar,
+    );
+  }
+
+  // Neck (wet skin capsule sloping forward from the shoulders to the skull).
+  const neckLen = headR * 1.25 + 0.05 * s;
+  addPart(
+    torso,
+    skinWet,
+    neckW,
+    neckLen,
+    neckW,
+    0,
+    torsoH + neckLen * 0.15,
+    -0.005 * s,
+    -(0.12 + cfg.hunch * 0.45),
+    0,
+    0,
+    geo.capsule,
+  );
 
   // Head
   const headBaseY = torsoH + headR * 0.82;
   const head = new THREE.Group();
   head.position.set(0, headBaseY, -0.035 * s);
   torso.add(head);
-  addPart(head, skin, headR * 1.86, headR * 2.08, headR * 1.96, 0, 0, 0, 0, 0, 0, geo.sphere);
-  // Jaw
-  addPart(head, pants, headR * 1.1, headR * 0.55, headR * 1.0, 0, -headR * 0.72, -headR * 0.35);
-  // Eyes
-  addPart(head, eye, headR * 0.3, headR * 0.3, headR * 0.3, -headR * 0.42, headR * 0.22, -headR * 0.86, 0, 0, 0, geo.sphere);
-  addPart(head, eye, headR * 0.3, headR * 0.3, headR * 0.3, headR * 0.42, headR * 0.22, -headR * 0.86, 0, 0, 0, geo.sphere);
+
+  // Skull, heavy brow, gaunt cheekbones, slack jaw and a dark gaping maw.
+  addPart(head, skinWet, headR * 1.84, headR * 2.02, headR * 1.9, 0, 0, 0, 0, 0, 0, geo.sphere);
+  addPart(head, skinWet, headR * 1.52, headR * 0.34, headR * 0.56, 0, headR * 0.3, -headR * 0.72, 0.2, 0, 0, geo.sphere);
+  addPart(head, skin, headR * 0.62, headR * 0.56, headR * 0.56, -headR * 0.47, -headR * 0.16, -headR * 0.66, 0, 0.28, 0, geo.sphere);
+  addPart(head, skin, headR * 0.62, headR * 0.56, headR * 0.56, headR * 0.47, -headR * 0.16, -headR * 0.66, 0, -0.28, 0, geo.sphere);
+  addPart(head, skin, headR * 1.06, headR * 0.64, headR * 0.96, 0, -headR * 0.62, -headR * 0.24, 0.16, 0, 0, geo.sphere);
+  addPart(head, pants, headR * 0.62, headR * 0.2, headR * 0.3, 0, -headR * 0.5, -headR * 0.58, 0.14, 0, 0, geo.sphere);
+  addPart(head, eye, headR * 0.3, headR * 0.28, headR * 0.3, -headR * 0.42, headR * 0.16, -headR * 0.84, 0, 0, 0, geo.sphere);
+  addPart(head, eye, headR * 0.3, headR * 0.28, headR * 0.3, headR * 0.42, headR * 0.16, -headR * 0.84, 0, 0, 0, geo.sphere);
+  if (isSpitter) {
+    addPart(head, skinWet, headR * 0.95, headR * 0.82, headR * 0.85, 0, -headR * 0.78, -headR * 0.42, 0.2, 0, 0, geo.sphere);
+  }
+
+  // Headwear: cracked helmet (metal) or soaked cloth cap / bandana.
+  if (wearHelmet) {
+    const tilt = (Math.random() - 0.5) * 0.3;
+    const hx = (Math.random() - 0.5) * headR * 0.12;
+    addPart(head, metal, headR * 2.16, headR * 1.68, headR * 2.2, hx, headR * 0.42, 0.04 * headR, -0.06, 0.06, tilt, geo.sphere);
+    addPart(head, metal, headR * 1.96, headR * 0.13, headR * 0.66, hx, headR * 0.27, -headR * 0.88, 0.16, 0, tilt * 0.6, geo.box);
+    addPart(head, metal, headR * 2.02, headR * 0.9, headR * 0.72, hx, headR * 0.04, headR * 0.86, 0.34, 0, tilt * 0.5, geo.sphere);
+    // Fracture across the brim continuing up the dome as a dark zigzag.
+    addPart(head, pants, headR * 0.16, headR * 0.2, headR * 0.74, hx + headR * 0.42, headR * 0.275, -headR * 0.9, 0, 0.62, 0, geo.box);
+    addPart(head, pants, headR * 0.16, headR * 0.95, headR * 0.2, hx + headR * 0.6, headR * 0.92, -headR * 0.55, -0.62, 0.3, 0.7, geo.box);
+    addPart(head, pants, headR * 0.14, headR * 0.6, headR * 0.18, hx + headR * 0.86, headR * 0.66, -headR * 0.18, 0.15, 0.35, 1.0, geo.box);
+    // Brim rivets + chin straps.
+    addPart(head, gear, headR * 0.16, headR * 0.16, headR * 0.16, hx - headR * 0.74, headR * 0.32, -headR * 0.82, 0, 0, 0, geo.sphere);
+    addPart(head, gear, headR * 0.16, headR * 0.16, headR * 0.16, hx + headR * 0.74, headR * 0.32, -headR * 0.82, 0, 0, 0, geo.sphere);
+    addPart(head, gear, headR * 0.14, headR * 1.02, headR * 0.16, -headR * 0.88, -headR * 0.3, -headR * 0.1, -0.08, 0, 0.22, geo.capsule);
+    addPart(head, gear, headR * 0.14, headR * 1.02, headR * 0.16, headR * 0.88, -headR * 0.3, -headR * 0.1, -0.08, 0, -0.22, geo.capsule);
+    if (boss) {
+      // Riot-style crest ridge and side bolts.
+      addPart(head, metal, headR * 0.2, headR * 0.42, headR * 2.06, hx, headR * 1.26, 0.04 * headR, 0.02, 0, tilt * 0.6, geo.box);
+      addPart(head, gear, headR * 0.22, headR * 0.22, headR * 0.22, -headR * 1.08, headR * 0.44, 0, 0, 0, 0, geo.sphere);
+      addPart(head, gear, headR * 0.22, headR * 0.22, headR * 0.22, headR * 1.08, headR * 0.44, 0, 0, 0, 0, geo.sphere);
+    }
+  } else {
+    // Ears for bare heads.
+    addPart(head, skin, headR * 0.28, headR * 0.44, headR * 0.32, -headR * 0.92, -headR * 0.04, 0, 0, 0.3, 0, geo.sphere);
+    addPart(head, skin, headR * 0.28, headR * 0.44, headR * 0.32, headR * 0.92, -headR * 0.04, 0, 0, -0.3, 0, geo.sphere);
+    if (wearCap) {
+      const tilt = (Math.random() - 0.5) * 0.26;
+      addPart(head, cloth, headR * 1.98, headR * 1.06, headR * 2.02, 0, headR * 0.58, 0.05 * headR, 0.06, 0, tilt, geo.sphere);
+      // Bandana / torn hood tail hanging behind the head.
+      addPart(head, cloth, headR * 0.52, headR * 1.35, headR * 0.26, headR * 0.18, -headR * 0.08, headR * 1.02, 0.32, 0, 0.2, geo.capsule);
+    }
+  }
 
   // Arms
   const makeArm = (side: -1 | 1): { shoulder: THREE.Group; elbow: THREE.Group } => {
     const shoulder = new THREE.Group();
-    shoulder.position.set(side * shoulderX, torsoH * 0.85, 0);
+    const raised = side === humpSide;
+    const shoulderY = torsoH * 0.86 + (raised ? 0.035 : -0.015) * s * bulk;
+    shoulder.position.set(side * shoulderX * (raised ? 1.06 : 0.96), shoulderY, (raised ? 0.045 : -0.02) * torsoD);
     torso.add(shoulder);
-    addPart(shoulder, cloth, armW, armU + 0.03 * s, armW * 1.05, 0, -armU * 0.5, 0);
+
+    const capMat = isBare ? skinWet : cloth;
+    const upperMat = isBare ? skin : cloth;
+    const foreMat = isBare ? skin : isLean ? skinWet : cloth;
+
+    // Wet deltoid / shoulder cap.
+    addPart(shoulder, capMat, armW * 1.52, armW * 1.48, armW * 1.5, side * armW * 0.06, 0.01 * s, 0, 0, 0, side * -0.1, geo.sphere);
+    // Upper arm capsule.
+    addPart(shoulder, upperMat, armW, armU + 0.05 * s, armW * 1.04, 0, -armU * 0.5, 0, 0, 0, 0, geo.capsule);
+    if (isBare) {
+      // Torn sleeve rag clinging to the upper arm.
+      addPart(shoulder, cloth, armW * 1.16, armU * 0.4, armW * 1.16, 0, -armU * 0.26, 0, 0.04, 0, side * 0.06, geo.capsule);
+    }
+
     const elbow = new THREE.Group();
     elbow.position.set(0, -armU, 0);
     elbow.rotation.x = 0.28;
     shoulder.add(elbow);
-    addPart(elbow, kind === 'brute' || boss ? skin : cloth, armW * 0.86, armL, armW * 0.86, 0, -armL * 0.5, 0);
-    if (kind === 'brute' || boss) {
-      addPart(elbow, skin, armW * 1.3, armU * 0.34, armW * 1.2, 0, 0.03 * s, 0, 0, 0, 0, geo.sphere);
+    // Forearm capsule.
+    addPart(elbow, foreMat, armW * 0.84, armL + 0.03 * s, armW * 0.86, 0, -armL * 0.5, 0, 0, 0, 0, geo.capsule);
+    if (isLean) {
+      // Ragged rolled-up sleeve cuff at the elbow.
+      addPart(elbow, cloth, armW * 0.98, 0.085 * s, armW * 0.98, 0, 0.02 * s, 0, 0, 0, side * 0.1, geo.sphere);
     }
-    // Hand / claws
-    addPart(elbow, skin, armW * 0.92, 0.1 * s, armW * 0.7, 0, -armL - 0.03 * s, -0.01 * s);
+    if (isBrute && !boss) {
+      // Torn leather wrist wrap.
+      addPart(elbow, gear, armW * 0.9, armL * 0.3, armW * 0.92, 0, -armL * 0.76, 0, 0, 0, 0, geo.capsule);
+    }
+    if (boss && side === -humpSide) {
+      // Boss scrap-metal bracer on the free arm.
+      addPart(elbow, metal, armW * 1.1, armL * 0.5, armW * 1.12, 0, -armL * 0.3, 0, 0, 0, 0, geo.capsule);
+      addPart(elbow, metal, armW * 0.6, armL * 0.34, armW * 0.5, 0, -armL * 0.28, -armW * 0.55, 0.2, 0, side * 0.3, geo.sphere);
+    }
+    // Hand: wet palm + hooked fingers.
+    addPart(elbow, skinWet, armW * 0.9, 0.125 * s * (isBrute ? 1.2 : 1), armW * 0.74, 0, -armL - 0.03 * s, -0.005 * s, 0, 0, side * 0.05, geo.sphere);
+    addPart(elbow, skin, armW * 0.78, 0.1 * s * (isBrute ? 1.3 : 1), armW * 0.52, 0, -armL - 0.1 * s, -0.035 * s, 0.35, 0, side * 0.08, geo.sphere);
+    if (isBrute) {
+      // Long curled claws on the brute's hands.
+      for (let f = -1; f <= 1; f++) {
+        addPart(elbow, skin, armW * 0.22, 0.11 * s, armW * 0.24, f * armW * 0.28, -armL - 0.16 * s, -0.06 * s, 0.5, 0, f * 0.12, geo.capsule);
+      }
+    }
+    // Scrap-metal pauldron on the shoulder opposite the hump (brute + boss), with a boss spike.
+    if (isBrute && !raised) {
+      addPart(shoulder, metal, armW * 2.08, armW * 1.08, armW * 1.95, side * armW * 0.14, armW * 0.52, 0, 0, 0, side * -0.34, geo.sphere);
+      addPart(shoulder, gear, armW * 1.5, armW * 0.3, armW * 1.55, side * armW * 0.02, armW * 0.22, 0, 0, 0, side * -0.3, geo.sphere);
+      if (boss) {
+        addPart(shoulder, metal, armW * 0.28, armW * 1.5, armW * 0.28, side * armW * 0.42, armW * 0.86, 0, 0, 0, side * -0.62, geo.capsule);
+      }
+    }
     return { shoulder, elbow };
   };
   const armLeft = makeArm(-1);
@@ -542,16 +929,83 @@ function buildProceduralEnemy(
     const hip = new THREE.Group();
     hip.position.set(side * hipX, hipY, 0);
     root.add(hip);
-    addPart(hip, pants, legW, legU + 0.03 * s, legW * 1.04, 0, -legU * 0.5, 0);
+    // Thigh capsule.
+    addPart(hip, pants, legW, legU + 0.06 * s, legW * 1.05, 0, -legU * 0.5, 0, 0, 0, 0, geo.capsule);
     const knee = new THREE.Group();
     knee.position.set(0, -legU, 0);
     hip.add(knee);
-    addPart(knee, pants, legW * 0.84, legL, legW * 0.84, 0, -legL * 0.5, 0);
-    addPart(knee, pants, legW * 0.95, footH * 1.5, 0.25 * s, 0, -legL - footH * 0.15, -0.06 * s);
+    // Knee joint sphere bridges the thigh and shin capsules.
+    addPart(knee, pants, legW * 0.84, legW * 0.8, legW * 0.88, 0, 0.005 * s, -legW * 0.05, 0, 0, 0, geo.sphere);
+    // Shin capsule.
+    addPart(knee, pants, legW * 0.82, legL + 0.02 * s, legW * 0.85, 0, -legL * 0.5, 0, 0, 0, 0, geo.capsule);
+    if (isLean || isSpitter) {
+      // Ragged trouser cuff.
+      addPart(knee, cloth, legW * 0.92, 0.1 * s, legW * 0.94, 0, -legL * 0.58, 0, 0, 0, side * 0.08, geo.sphere);
+    }
+    // Boot shaft + rounded boot with forward toe (-Z).
+    addPart(knee, gear, legW * 0.86, legL * 0.34, legW * 0.88, 0, -legL * 0.8, 0, 0, 0, 0, geo.capsule);
+    addPart(knee, gear, legW * 0.96, 0.27 * s, footH * 1.55, 0, -legL - footH * 0.22, -0.07 * s, Math.PI / 2, 0, 0, geo.capsule);
+    if (isBrute) {
+      // Thigh strap for brutes and the boss.
+      addPart(hip, gear, legW * 1.04, legU * 0.24, legW * 1.08, 0, -legU * 0.62, 0.005 * s, 0, 0, side * 0.06, geo.capsule);
+    }
     return { hip, knee };
   };
   const legLeft = makeLeg(-1);
   const legRight = makeLeg(1);
+
+  // Bandolier harness (brutes, boss and backpack wearers) with a metal buckle.
+  if (isBrute || wearBackpack) {
+    const angle = Math.atan2(torsoW * 0.82, torsoH * 0.7);
+    const strapLen = Math.hypot(torsoW * 0.82, torsoH * 0.7) * 1.05;
+    const strapW = (boss ? 0.058 : 0.044) * s;
+    const strapT = (isBrute ? 0.075 : 0.055) * s;
+    const strapZ = torsoD * (isBrute ? 0.66 : 0.43);
+    const strapRx = isBrute ? 0.2 : 0.09;
+    addPart(torso, gear, strapW, strapLen, strapT, 0, torsoH * 0.52, -strapZ, strapRx, 0, angle, geo.box);
+    addPart(torso, gear, strapW, strapLen, strapT, 0, torsoH * 0.52, strapZ * 0.94, -strapRx, 0, angle, geo.box);
+    addPart(torso, metal, 0.08 * s, 0.075 * s, 0.05 * s, 0, torsoH * 0.56, -strapZ - strapT * 0.55, strapRx, 0, angle, geo.box);
+  }
+
+  // Backpack with top flap, side pocket, bedroll and shoulder straps.
+  if (wearBackpack) {
+    const packW = torsoW * (boss ? 0.66 : 0.62);
+    const packH = torsoH * (boss ? 0.46 : 0.44);
+    const packD = torsoD * (isBrute ? 0.62 : 0.6);
+    const packZ = torsoD * (isBrute ? 0.54 : 0.5);
+    addPart(torso, gear, packW, packH, packD, 0, torsoH * 0.62, packZ, -0.08, 0, 0, geo.capsule);
+    addPart(torso, gear, packW * 0.8, packH * 0.4, packD * 0.78, 0, torsoH * 0.79, packZ * 1.05, -0.2, 0, 0, geo.sphere);
+    addPart(torso, gear, packW * 0.24, packH * 0.5, packD * 0.52, -packW * 0.5, torsoH * 0.55, packZ * 0.92, 0, 0, 0.12, geo.capsule);
+    // Rolled bedroll strapped across the top.
+    const rollD = packH * 0.24;
+    addPart(torso, cloth, rollD, packW * 0.95, rollD, 0, torsoH * 0.93, packZ * 0.82, 0, 0, Math.PI / 2, geo.capsule);
+    // Shoulder straps over the chest.
+    const strapZ = -torsoD * (isBrute ? 0.5 : 0.43);
+    addPart(torso, gear, 0.05 * s, torsoH * 0.52, 0.045 * s, -torsoW * 0.24, torsoH * 0.68, strapZ, 0.08, 0, -0.06, geo.box);
+    addPart(torso, gear, 0.05 * s, torsoH * 0.52, 0.045 * s, torsoW * 0.24, torsoH * 0.68, strapZ, 0.08, 0, 0.06, geo.box);
+  }
+
+  // Cross-body satchel with a diagonal strap (front + back) and a metal clasp.
+  if (wearSatchel) {
+    const ss: -1 | 1 = Math.random() < 0.5 ? -1 : 1;
+    const angle = Math.atan2(torsoW * 0.78, torsoH * 0.62);
+    const strapLen = Math.hypot(torsoW * 0.78, torsoH * 0.62) * 1.08;
+    const frontZ = torsoD * (isBrute ? 0.66 : 0.41);
+    addPart(torso, gear, 0.045 * s, strapLen, 0.055 * s, 0, torsoH * 0.5, -frontZ, isBrute ? 0.16 : 0.07, 0, ss * angle, geo.box);
+    addPart(torso, gear, 0.045 * s, strapLen, 0.055 * s, 0, torsoH * 0.5, frontZ * 0.86, isBrute ? -0.14 : -0.05, 0, ss * angle, geo.box);
+    const bagY = torsoH * 0.05;
+    const bagX = ss * (torsoW * 0.5 + 0.02 * s);
+    const bagZ = torsoD * 0.12;
+    addPart(torso, gear, torsoW * 0.34, 0.17 * s, torsoD * 0.72, bagX, bagY, bagZ, 0, 0, ss * 0.18, geo.capsule);
+    addPart(torso, gear, torsoW * 0.3, 0.08 * s, torsoD * 0.78, bagX, bagY + 0.06 * s, bagZ, 0, 0, ss * 0.18, geo.sphere);
+    addPart(torso, metal, 0.05 * s, 0.04 * s, 0.045 * s, bagX, bagY + 0.01 * s, bagZ - torsoD * 0.4, 0, 0, 0, geo.box);
+  }
+
+  // Belt pouch on the hip.
+  if (hasPouch) {
+    const pouchSide: -1 | 1 = wearSatchel ? (humpSide === 1 ? -1 : 1) : humpSide;
+    addPart(torso, gear, torsoW * 0.2, 0.13 * s, torsoD * 0.34, pouchSide * torsoW * 0.36, torsoH * 0.055, -torsoD * 0.4, 0, 0, pouchSide * 0.1, geo.capsule);
+  }
 
   const rig: ProceduralRig = {
     torso,
@@ -566,6 +1020,9 @@ function buildProceduralEnemy(
     kneeR: legRight.knee,
     baseHunch: cfg.hunch,
     headBaseY,
+    headTiltX,
+    headTiltY,
+    headTiltZ,
     scale: s,
   };
   return { root, rig, materials };
@@ -573,8 +1030,11 @@ function buildProceduralEnemy(
 
 interface ProceduralMaterials {
   skin: THREE.MeshStandardMaterial;
+  skinWet: THREE.MeshStandardMaterial;
   cloth: THREE.MeshStandardMaterial;
   pants: THREE.MeshStandardMaterial;
+  gear: THREE.MeshStandardMaterial;
+  metal: THREE.MeshStandardMaterial;
   eye: THREE.MeshBasicMaterial;
 }
 
@@ -613,9 +1073,9 @@ export class EnemyManager {
   private readonly audio: AudioManager;
   private readonly entities: EnemyEntity[] = [];
   private nextId = 1;
-  private readonly boxGeo: THREE.BoxGeometry;
-  private readonly sphereGeo: THREE.SphereGeometry;
   private readonly geo: ProceduralGeo;
+  private readonly contactShadowTex: THREE.CanvasTexture;
+  private shadowOpacity = 0.34;
   private readonly gltfTemplates: Partial<Record<'walker' | 'runner' | 'brute', GltfTemplate>> = {};
   private readonly loadingTemplates: Promise<void>;
   private readonly bloodGeometry: THREE.BufferGeometry;
@@ -648,9 +1108,9 @@ export class EnemyManager {
     this.root.name = 'ENEMY_MANAGER';
     this.engine.scene.add(this.root);
 
-    this.boxGeo = new THREE.BoxGeometry(1, 1, 1);
-    this.sphereGeo = new THREE.SphereGeometry(0.5, 14, 10);
-    this.geo = { box: this.boxGeo, sphere: this.sphereGeo };
+    // Shared unit geometries (scaled per body part; kept low-poly for crowds).
+    this.geo = createProceduralGeo();
+    this.contactShadowTex = this.createContactShadowTexture();
 
     // Blood particle pool
     for (let i = 0; i < MAX_BLOOD; i++) {
@@ -707,6 +1167,30 @@ export class EnemyManager {
     }
 
     this.loadingTemplates = this.loadModels();
+  }
+
+  /** Soft radial black gradient used by the per-enemy contact shadow disc. */
+  private createContactShadowTexture(): THREE.CanvasTexture {
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const half = size * 0.5;
+      const gradient = ctx.createRadialGradient(half, half, size * 0.03, half, half, half);
+      gradient.addColorStop(0, 'rgba(0, 0, 0, 0.95)');
+      gradient.addColorStop(0.42, 'rgba(0, 0, 0, 0.62)');
+      gradient.addColorStop(0.78, 'rgba(0, 0, 0, 0.2)');
+      gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.clearRect(0, 0, size, size);
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, size, size);
+    }
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.NoColorSpace;
+    texture.needsUpdate = true;
+    return texture;
   }
 
   // -------------------------------------------------------------------------
@@ -826,6 +1310,7 @@ export class EnemyManager {
     let modelRoot: THREE.Object3D;
     let rig: ProceduralRig | null = null;
     let skinMaterial: THREE.MeshStandardMaterial | null = null;
+    let skinWetMaterial: THREE.MeshStandardMaterial | null = null;
     let clothMaterial: THREE.MeshStandardMaterial | null = null;
     let eyeMaterial: THREE.MeshBasicMaterial | null = null;
     let mixer: THREE.AnimationMixer | null = null;
@@ -880,11 +1365,38 @@ export class EnemyManager {
       modelRoot = built.root;
       rig = built.rig;
       skinMaterial = built.materials.skin;
+      skinWetMaterial = built.materials.skinWet;
       clothMaterial = built.materials.cloth;
       eyeMaterial = built.materials.eye;
-      ownedMaterials.push(built.materials.skin, built.materials.cloth, built.materials.pants, built.materials.eye);
+      ownedMaterials.push(
+        built.materials.skin,
+        built.materials.skinWet,
+        built.materials.cloth,
+        built.materials.pants,
+        built.materials.gear,
+        built.materials.metal,
+        built.materials.eye,
+      );
       group.add(modelRoot);
     }
+
+    // Contact shadow disc under the feet (soft black gradient, no depth write) so enemies stay
+    // grounded even when real-time shadows are disabled (shadowQuality === 'off').
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: this.contactShadowTex,
+      color: 0x000000,
+      transparent: true,
+      opacity: 0.02,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const contactShadow = new THREE.Mesh(this.geo.disc, shadowMat);
+    contactShadow.name = 'ENEMY_CONTACT_SHADOW';
+    contactShadow.renderOrder = 2;
+    contactShadow.position.set(spawnX, spawnY + 0.03, spawnZ);
+    contactShadow.scale.set(cfg.radius * 2.9, 1, cfg.radius * 2.55);
+    this.root.add(contactShadow);
+    ownedMaterials.push(shadowMat);
 
     const patrol = options.patrol ? options.patrol.map((point) => point.clone()) : [];
     const eyeColor: [number, number, number] = boss ? KIND_CONFIG.brute.eyeColor : cfg.eyeColor;
@@ -904,8 +1416,10 @@ export class EnemyManager {
       ownedMaterials,
       sharedTemplateMaterials,
       skinMaterial,
+      skinWetMaterial,
       clothMaterial,
       eyeMaterial,
+      contactShadow,
       eyeBaseColor: new THREE.Color(eyeColor[0], eyeColor[1], eyeColor[2]),
       position: new THREE.Vector3(spawnX, spawnY, spawnZ),
       velocity: new THREE.Vector3(),
@@ -1126,8 +1640,10 @@ export class EnemyManager {
   // AI update
   // -------------------------------------------------------------------------
 
-  update(dt: number, elapsed: number, player: Player, _settings: SettingsData): void {
+  update(dt: number, elapsed: number, player: Player, settings: SettingsData): void {
     if (this.disposed) return;
+    // Contact shadows are boosted when the real-time shadow map is turned off.
+    this.shadowOpacity = settings.shadowQuality === 'off' ? 0.64 : 0.34;
     this.playerPos.copy(player.position);
     const playerEye = player.getEyePosition(this.tmpEyeB);
     const playerAlive = player.alive;
@@ -1142,6 +1658,7 @@ export class EnemyManager {
         if (entity.skinMaterial) {
           const k = entity.hitFlash;
           entity.skinMaterial.emissive.setRGB(k * 0.55, k * 0.045, k * 0.03);
+          entity.skinWetMaterial?.emissive.setRGB(k * 0.55, k * 0.045, k * 0.03);
         }
       }
       if (entity.state === 'dead') {
@@ -1516,6 +2033,16 @@ export class EnemyManager {
     e.group.rotation.x = -e.staggerAnim * 0.2 + e.attackAnim * 0.06;
     e.group.scale.setScalar(spawnScale);
 
+    // Contact shadow stays flat on the ground beneath the feet.
+    if (e.contactShadow) {
+      const mat = e.contactShadow.material as THREE.MeshBasicMaterial;
+      const appear = easeOutCubic(Math.min(1, e.spawnTime / 0.42));
+      mat.opacity = this.shadowOpacity * (0.2 + 0.8 * appear);
+      e.contactShadow.position.set(e.position.x, e.position.y + 0.03, e.position.z);
+      const shadowScale = 0.6 + 0.4 * spawnScale;
+      e.contactShadow.scale.set(e.radius * 2.9 * shadowScale, 1, e.radius * 2.55 * shadowScale);
+    }
+
     if (e.rig) {
       const rig = e.rig;
       const move = e.moveAmount;
@@ -1538,9 +2065,10 @@ export class EnemyManager {
       rig.torso.rotation.x = rig.baseHunch + move * 0.08 + Math.sin(phase * 2) * 0.035 * move + atk * 0.44 - stag * 0.52;
       rig.torso.rotation.y = Math.sin(phase) * 0.09 * move;
       rig.torso.rotation.z = Math.sin(elapsed * 1.4 + e.id) * 0.025 * move;
-      rig.head.rotation.x = -rig.baseHunch * 0.55 + Math.sin(elapsed * 1.9 + e.id) * 0.05 - atk * 0.25 + stag * 0.3;
-      rig.head.rotation.y = Math.sin(elapsed * 0.8 + e.id * 2.1) * (e.aggro ? 0.12 : 0.34);
-      rig.head.rotation.z = Math.cos(elapsed * 1.1 + e.id) * 0.05;
+      rig.head.rotation.x =
+        -rig.baseHunch * 0.55 + rig.headTiltX + Math.sin(elapsed * 1.9 + e.id) * 0.05 - atk * 0.25 + stag * 0.3;
+      rig.head.rotation.y = rig.headTiltY + Math.sin(elapsed * 0.8 + e.id * 2.1) * (e.aggro ? 0.12 : 0.34);
+      rig.head.rotation.z = rig.headTiltZ + Math.cos(elapsed * 1.1 + e.id) * 0.05;
     } else if (e.mixer) {
       e.mixer.update(dt);
       const speed = Math.hypot(e.velocity.x, e.velocity.z);
@@ -1600,6 +2128,16 @@ export class EnemyManager {
     e.group.rotation.y = e.yaw;
     e.group.scale.set(shrink, shrink * (0.55 + 0.45 * shrink), shrink);
 
+    // Fade the contact shadow out with the dissolving corpse, staying flat on the ground.
+    if (e.contactShadow) {
+      const mat = e.contactShadow.material as THREE.MeshBasicMaterial;
+      const fade = Math.max(0, 1 - e.deadTime / 2.6);
+      mat.opacity = this.shadowOpacity * fade * 0.9;
+      const shadowScale = 0.65 + 0.35 * shrink;
+      e.contactShadow.position.set(e.position.x, e.position.y + 0.03, e.position.z);
+      e.contactShadow.scale.set(e.radius * 2.9 * shadowScale, 1, e.radius * 2.55 * shadowScale);
+    }
+
     if (e.rig) {
       const rig = e.rig;
       const limp = fall;
@@ -1612,7 +2150,8 @@ export class EnemyManager {
       rig.kneeL.rotation.x += (-0.35 - rig.kneeL.rotation.x) * Math.min(1, dt * 5 * limp);
       rig.kneeR.rotation.x += (-0.2 - rig.kneeR.rotation.x) * Math.min(1, dt * 5 * limp);
       rig.torso.rotation.x += (rig.baseHunch * 0.4 - rig.torso.rotation.x) * Math.min(1, dt * 5 * limp);
-      rig.head.rotation.x += (0.35 - rig.head.rotation.x) * Math.min(1, dt * 5 * limp);
+      rig.head.rotation.x += (0.35 + rig.headTiltX - rig.head.rotation.x) * Math.min(1, dt * 5 * limp);
+      rig.head.rotation.z += (rig.headTiltZ * 0.5 - rig.head.rotation.z) * Math.min(1, dt * 5 * limp);
     } else if (e.mixer) {
       e.mixer.update(dt * 0.2);
     }
@@ -1851,6 +2390,10 @@ export class EnemyManager {
 
   private destroyEntity(entity: EnemyEntity): void {
     entity.group.removeFromParent();
+    if (entity.contactShadow) {
+      entity.contactShadow.removeFromParent();
+      entity.contactShadow = null;
+    }
     if (entity.mixer) {
       entity.mixer.stopAllAction();
       entity.mixer.uncacheRoot(entity.modelRoot);
@@ -1875,8 +2418,15 @@ export class EnemyManager {
       for (const material of template.materials) material.dispose();
       delete this.gltfTemplates[key];
     }
-    this.boxGeo.dispose();
-    this.sphereGeo.dispose();
+    this.geo.box.dispose();
+    this.geo.sphere.dispose();
+    this.geo.capsule.dispose();
+    this.geo.torso.dispose();
+    this.geo.torsoBulk.dispose();
+    this.geo.coat.dispose();
+    this.geo.collar.dispose();
+    this.geo.disc.dispose();
+    this.contactShadowTex.dispose();
     this.bloodGeometry.dispose();
     this.bloodMaterial.dispose();
     this.spitGeo.dispose();
