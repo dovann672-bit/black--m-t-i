@@ -133,10 +133,26 @@ interface UiElements {
   promptTitle: HTMLElement;
   promptSub: HTMLElement;
   lockHint: HTMLElement;
+  vehicleHud: HTMLElement;
+  vehName: HTMLElement;
+  vehSpeedWrap: HTMLElement;
+  vehSpeed: HTMLElement;
+  vehHpBar: HTMLElement;
+  vehHpFill: HTMLElement;
+  vehHpText: HTMLElement;
+  vehFuelBar: HTMLElement;
+  vehFuelFill: HTMLElement;
+  vehFuelText: HTMLElement;
+  vehView: HTMLElement;
+  vehLights: HTMLElement;
+  vehNitro: HTMLElement;
+  vehBrake: HTMLElement;
+  vehExitText: HTMLElement;
   mobileControls: HTMLElement;
   mobileJoystick: HTMLElement;
   mobileKnob: HTMLElement;
   mobileHealCount: HTMLElement;
+  mobileCrouchBtn: HTMLButtonElement;
 
   pause: HTMLElement;
   pauseMode: HTMLElement;
@@ -392,10 +408,26 @@ export class UI {
       promptTitle: byId(r, 'prompt-title'),
       promptSub: byId(r, 'prompt-sub'),
       lockHint: byId(r, 'lock-hint'),
+      vehicleHud: byId(r, 'vehicle-hud'),
+      vehName: byId(r, 'veh-name'),
+      vehSpeedWrap: byId(r, 'veh-speed-wrap'),
+      vehSpeed: byId(r, 'veh-speed'),
+      vehHpBar: byId(r, 'veh-hp-bar'),
+      vehHpFill: byId(r, 'veh-hp-fill'),
+      vehHpText: byId(r, 'veh-hp-text'),
+      vehFuelBar: byId(r, 'veh-fuel-bar'),
+      vehFuelFill: byId(r, 'veh-fuel-fill'),
+      vehFuelText: byId(r, 'veh-fuel-text'),
+      vehView: byId(r, 'veh-view'),
+      vehLights: byId(r, 'veh-lights'),
+      vehNitro: byId(r, 'veh-nitro'),
+      vehBrake: byId(r, 'veh-brake'),
+      vehExitText: byId(r, 'veh-exit-text'),
       mobileControls: byId(r, 'mobile-controls'),
       mobileJoystick: byId(r, 'mobile-joystick'),
       mobileKnob: byId(r, 'mobile-knob'),
       mobileHealCount: byId(r, 'mobile-heal-count'),
+      mobileCrouchBtn: byId<HTMLButtonElement>(r, 'mobile-crouch-btn'),
 
       pause: byId(r, 'screen-pause'),
       pauseMode: byId(r, 'pause-mode'),
@@ -1149,6 +1181,38 @@ export class UI {
       els.crosshair.classList.toggle('disabled', !this.settings.get().crosshair);
     }
 
+    // Driving HUD
+    const vehicle = hud.vehicle;
+    els.hud.classList.toggle('driving', vehicle !== null);
+    els.vehicleHud.hidden = vehicle === null;
+    if (vehicle) {
+      els.vehicleHud.classList.toggle('wrecked', vehicle.wrecked);
+      els.vehicleHud.classList.toggle('nitro-on', vehicle.nitro);
+      this.setText(els.vehName, vehicle.label.toUpperCase());
+      this.setText(els.vehSpeed, String(Math.max(0, vehicle.speedKmh)));
+      els.vehSpeedWrap.classList.toggle('fast', vehicle.speedKmh >= 55);
+      els.vehSpeedWrap.classList.toggle('nitro', vehicle.nitro);
+      const hpRatio = clamp01(vehicle.hp / Math.max(1, vehicle.maxHp));
+      els.vehHpFill.style.width = `${(hpRatio * 100).toFixed(1)}%`;
+      els.vehHpBar.classList.toggle('low', hpRatio <= 0.3);
+      els.vehHpBar.classList.toggle('mid', hpRatio > 0.3 && hpRatio <= 0.6);
+      this.setText(els.vehHpText, `${vehicle.hp}/${vehicle.maxHp}`);
+      const fuelRatio = clamp01(vehicle.fuel / 100);
+      els.vehFuelFill.style.width = `${(fuelRatio * 100).toFixed(1)}%`;
+      els.vehFuelBar.classList.toggle('low', fuelRatio <= 0.2);
+      this.setText(els.vehFuelText, `${vehicle.fuel}%`);
+      this.setText(els.vehView, vehicle.firstPerson ? 'GÓC NHÌN: TRONG XE' : 'GÓC NHÌN: SAU XE');
+      this.setText(els.vehLights, vehicle.headlightsOn ? 'ĐÈN PHA: BẬT' : 'ĐÈN PHA: TẮT');
+      els.vehLights.classList.toggle('off', !vehicle.headlightsOn);
+      els.vehNitro.hidden = !vehicle.nitro;
+      els.vehBrake.hidden = !vehicle.handbrake;
+      this.setText(els.vehExitText, vehicle.canExit ? 'Xuống xe' : 'Giảm tốc để xuống');
+      els.vehExitText.classList.toggle('warn', !vehicle.canExit);
+      this.setText(els.mobileCrouchBtn, 'GÓC NHÌN');
+    } else {
+      this.setText(els.mobileCrouchBtn, 'NGỒI');
+    }
+
     // Interaction prompt
     const showPrompt = playing && !hud.uiBlocked && hud.prompt !== null;
     els.interactPrompt.hidden = !showPrompt;
@@ -1256,6 +1320,13 @@ export class UI {
       if (action === 'crouch') {
         button.addEventListener('pointerdown', (event) => {
           event.preventDefault();
+          if (this.latestHud?.vehicle) {
+            this.game.input.simulatePress('KeyC');
+            button.classList.add('pressed');
+            window.setTimeout(() => button.classList.remove('pressed'), 140);
+            this.vibrate(8);
+            return;
+          }
           this.mobileCrouch = !this.mobileCrouch;
           button.classList.toggle('active', this.mobileCrouch);
           this.game.input.setMobileButton('crouch', this.mobileCrouch);

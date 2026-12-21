@@ -1623,6 +1623,73 @@ export class EnemyManager {
     return { killed, dealt, headshot };
   }
 
+  /**
+   * Vehicle ramming: speed-scaled damage up front, heavy knockback and a
+   * stagger that interrupts attacks. Bosses still take reduced knockback and
+   * a short stagger so a fast vehicle never feels useless against them.
+   */
+  hitByVehicle(
+    enemy: EnemyEntity,
+    damage: number,
+    direction: THREE.Vector3,
+    speed: number,
+    point: THREE.Vector3,
+  ): { killed: boolean; dealt: number } {
+    if (enemy.state === 'dead' || damage <= 0) return { killed: false, dealt: 0 };
+    let dealt = Math.max(1, damage);
+    if (enemy.kind === 'brute' && !enemy.boss) dealt *= 0.82;
+    enemy.health -= dealt;
+    enemy.hitFlash = 1;
+    enemy.aggro = true;
+    enemy.lastKnown.set(this.playerPos.x, 0, this.playerPos.z);
+    enemy.loseTimer = 0;
+    enemy.losTimer = 0;
+    enemy.windup = 0;
+    enemy.attackDidHit = false;
+    enemy.attackActionPlaying = false;
+
+    // Horizontal impact direction (vehicle travel direction).
+    let dx = direction.x;
+    let dz = direction.z;
+    const dirLen = Math.hypot(dx, dz);
+    if (dirLen > 1e-4) {
+      dx /= dirLen;
+      dz /= dirLen;
+    } else {
+      dx = 0;
+      dz = 0;
+    }
+
+    // Blood spray thrown along the hit direction.
+    this.tmpDir.set(dx * 0.95, 0.5, dz * 0.95).normalize();
+    this.tmpVec.set(point.x, point.y, point.z);
+    const bloodCount = Math.min(22, 6 + Math.floor(dealt / 7));
+    this.spawnBlood(this.tmpVec, this.tmpDir, bloodCount, BLOOD_COLOR);
+
+    const killed = enemy.health <= 0;
+    if (killed) {
+      this.killEnemy(enemy, false);
+      this.callbacks.onEnemyDamaged?.(enemy, false, true);
+      return { killed: true, dealt };
+    }
+
+    // Break the current attack (if any) and fling the body along the direction.
+    const resist = Math.max(0.35, Math.min(2.4, enemy.staggerResist));
+    const fling = THREE.MathUtils.clamp(speed * 0.42 + dealt * 0.03, 1.6, 11.5);
+    const push = enemy.boss ? fling * 0.26 : fling / resist;
+    enemy.velocity.x += dx * push;
+    enemy.velocity.z += dz * push;
+    const stagger = enemy.boss
+      ? 0.28
+      : Math.min(1.65, 0.55 + speed * 0.03 + dealt * 0.004) / Math.min(1.8, resist * 0.75);
+    enemy.staggerTime = Math.max(enemy.staggerTime, stagger);
+    enemy.staggerAnim = 1;
+    this.setState(enemy, 'stagger');
+    this.alertNearby(enemy, 7.5, 0.6);
+    this.callbacks.onEnemyDamaged?.(enemy, false, false);
+    return { killed: false, dealt };
+  }
+
   /** Applies area damage (grenades, explosive barrels). */
   damageArea(center: THREE.Vector3, radius: number, maxDamage: number, fromPlayer = true): number {
     let hits = 0;

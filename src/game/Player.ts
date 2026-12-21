@@ -4,6 +4,7 @@ import type { Input } from './Input';
 import type { AudioManager, FootstepSurface } from './AudioManager';
 import type { SettingsData } from './Settings';
 import type { OpenMapBuilder } from './OpenMapBuilder';
+import type { Vehicle } from './VehicleSystem';
 
 export interface PlayerCallbacks {
   onDamaged?: (amount: number, source: THREE.Vector3 | null, health: number) => void;
@@ -44,6 +45,11 @@ export class Player {
   eyeHeight = STAND_EYE;
   readonly flashlight: THREE.SpotLight;
   callbacks: PlayerCallbacks = {};
+  /** Vehicle currently driven by the player, or null on foot. */
+  currentVehicle: Vehicle | null = null;
+  /** Raw look deltas accumulated while driving; consumed by VehicleSystem. */
+  vehicleLookX = 0;
+  vehicleLookY = 0;
 
   private readonly engine: Engine;
   private readonly map: OpenMapBuilder;
@@ -133,14 +139,44 @@ export class Player {
   }
 
   toggleFlashlight(): void {
+    if (this.currentVehicle) return;
     this.flashlightOn = !this.flashlightOn;
     this.applyFlashlight();
   }
 
+  enterVehicle(vehicle: Vehicle): void {
+    this.currentVehicle = vehicle;
+    this.crouching = false;
+    this.crouchToggle = false;
+    this.sprinting = false;
+    this.aiming = false;
+    this.grounded = true;
+    this.velocity.set(0, 0, 0);
+    this.vehicleLookX = 0;
+    this.vehicleLookY = 0;
+    this.applyFlashlight();
+  }
+
+  leaveVehicle(): void {
+    this.currentVehicle = null;
+    this.crouching = false;
+    this.crouchToggle = false;
+    this.sprinting = false;
+    this.aiming = false;
+    this.grounded = true;
+    this.pitch = 0;
+    this.velocity.set(0, 0, 0);
+    this.vehicleLookX = 0;
+    this.vehicleLookY = 0;
+    this.lastYaw = this.yaw;
+    this.applyFlashlight();
+  }
+
   private applyFlashlight(): void {
-    this.flashlight.visible = this.flashlightOn;
-    this.flashlight.intensity = this.flashlightOn ? 78 : 0;
-    this.flashlightCone.visible = this.flashlightOn;
+    const on = this.flashlightOn && !this.currentVehicle;
+    this.flashlight.visible = on;
+    this.flashlight.intensity = on && this.alive ? 78 : 0;
+    this.flashlightCone.visible = on;
   }
 
   useMedkit(): boolean {
@@ -194,6 +230,27 @@ export class Player {
     }
 
     this.hurtCooldown = Math.max(0, this.hurtCooldown - dt);
+
+    // Driving: the vehicle owns movement and the camera. We only collect look
+    // input here and mirror the vehicle state so the rest of the game (enemy
+    // targeting, noise, HUD) keeps seeing a valid player transform.
+    if (this.currentVehicle) {
+      const vehicleLook = input.consumeLook();
+      this.vehicleLookX += vehicleLook.x;
+      this.vehicleLookY += vehicleLook.y;
+      const vehicle = this.currentVehicle;
+      this.position.copy(vehicle.position);
+      let yaw = vehicle.yaw + vehicle.lookYaw;
+      if (yaw > Math.PI) yaw -= Math.PI * 2;
+      if (yaw < -Math.PI) yaw += Math.PI * 2;
+      this.yaw = yaw;
+      this.pitch = vehicle.lookPitch;
+      this.eyeHeight = vehicle.spec.eyeHeight;
+      this.velocity.set(vehicle.velocity.x, 0, vehicle.velocity.z);
+      this.flashlight.intensity = 0;
+      this.updateFlashlightConeOpacity(0);
+      return;
+    }
 
     // Look
     const look = input.consumeLook();

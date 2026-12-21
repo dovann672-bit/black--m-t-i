@@ -639,7 +639,7 @@ export class WeaponSystem {
       }
     }
 
-    if (!player.alive) {
+    if (!player.alive || player.currentVehicle) {
       if (this.model) this.model.group.visible = false;
       this.laserLine.visible = false;
       this.adsBlend = 0;

@@ -1,4 +1,5 @@
 import type { RainDensity } from './Settings';
+import type { VehicleKind } from './VehicleModels';
 
 export type WeaponSoundKind = 'rifle' | 'shotgun' | 'smg' | 'pistol';
 export type FootstepSurface = 'asphalt' | 'concrete' | 'metal' | 'puddle';
@@ -52,6 +53,14 @@ export class AudioManager {
   private volume = 0.8;
   private rainLevel: RainDensity = 'heavy';
   private lastGrowl = 0;
+  // Vehicle engine loop (created lazily with the ambience graph).
+  private engineOsc: OscillatorNode | null = null;
+  private engineSub: OscillatorNode | null = null;
+  private engineGain: GainNode | null = null;
+  private engineHarmonicGain: GainNode | null = null;
+  private engineFilter: BiquadFilterNode | null = null;
+  private engineKind: VehicleKind | null = null;
+  private skidUntil = 0;
 
   get ready(): boolean {
     return this.ctx !== null;
@@ -212,6 +221,156 @@ export class AudioManager {
 
     ambience.gain.setTargetAtTime(0.9, ctx.currentTime, 1.2);
     this.applyRainLevel();
+    this.startEngineLoop(ctx);
+  }
+
+  private startEngineLoop(ctx: AudioContext): void {
+    if (this.engineOsc || !this.master) return;
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.value = 54;
+    const sub = ctx.createOscillator();
+    sub.type = 'square';
+    sub.frequency.value = 27;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 360;
+    filter.Q.value = 1.1;
+    const harmonicGain = ctx.createGain();
+    harmonicGain.gain.value = 0.38;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    osc.connect(filter);
+    sub.connect(harmonicGain);
+    harmonicGain.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.master);
+    osc.start();
+    sub.start();
+    this.engineOsc = osc;
+    this.engineSub = sub;
+    this.engineFilter = filter;
+    this.engineHarmonicGain = harmonicGain;
+    this.engineGain = gain;
+  }
+
+  /**
+   * Continuous engine note. Call every frame while driving, or with
+   * `kind = null` to fade the engine out (on foot / title / pause).
+   */
+  setVehicleState(kind: VehicleKind | null, speedRatio = 0, throttle = 0, nitro = false): void {
+    const ctx = this.ctx;
+    const osc = this.engineOsc;
+    const sub = this.engineSub;
+    const gain = this.engineGain;
+    const filter = this.engineFilter;
+    if (!ctx || !osc || !sub || !gain || !filter) {
+      this.engineKind = kind;
+      return;
+    }
+    const now = ctx.currentTime;
+    if (!kind) {
+      gain.gain.setTargetAtTime(0, now, 0.09);
+      this.engineKind = null;
+      return;
+    }
+    const speed = Math.min(1.4, Math.max(0, speedRatio));
+    const thr = Math.min(1, Math.max(0, throttle));
+    let base: number;
+    let range: number;
+    let harmonic: number;
+    let filterBase: number;
+    let filterRange: number;
+    let level: number;
+    if (kind === 'motorbike') {
+      base = 74;
+      range = 208;
+      harmonic = 2.01;
+      filterBase = 520;
+      filterRange = 1500;
+      level = 0.034;
+      osc.type = 'sawtooth';
+      sub.type = 'square';
+    } else if (kind === 'sedan') {
+      base = 36;
+      range = 98;
+      harmonic = 1.5;
+      filterBase = 300;
+      filterRange = 760;
+      level = 0.046;
+      osc.type = 'sawtooth';
+      sub.type = 'triangle';
+    } else {
+      base = 32;
+      range = 78;
+      harmonic = 1.5;
+      filterBase = 250;
+      filterRange = 600;
+      level = 0.052;
+      osc.type = 'sawtooth';
+      sub.type = 'triangle';
+    }
+    const boost = nitro ? 1 : 0;
+    const freq = base + range * speed + thr * 14 + boost * 20;
+    osc.frequency.setTargetAtTime(freq, now, 0.055);
+    sub.frequency.setTargetAtTime(freq * harmonic, now, 0.055);
+    filter.frequency.setTargetAtTime(filterBase + filterRange * speed + thr * 220 + boost * 280, now, 0.07);
+    if (this.engineHarmonicGain) {
+      this.engineHarmonicGain.gain.setTargetAtTime(kind === 'motorbike' ? 0.3 : 0.52, now, 0.1);
+    }
+    const target = level * (0.48 + 0.72 * speed + 0.34 * thr + boost * 0.25);
+    gain.gain.setTargetAtTime(target, now, 0.07);
+    this.engineKind = kind;
+  }
+
+  /** Horn / siren. Motorbike = short beep, sedan = dual horn, ambulance = wail. */
+  vehicleHorn(kind: VehicleKind): void {
+    if (!this.ctx) return;
+    if (kind === 'motorbike') {
+      this.tone({ type: 'square', frequency: 540, duration: 0.1, peak: 0.055, attack: 0.005, wet: 0.08 });
+      this.tone({ type: 'square', frequency: 540, duration: 0.13, peak: 0.055, attack: 0.005, wet: 0.08 }, 0.16);
+    } else if (kind === 'sedan') {
+      this.tone({ type: 'sawtooth', frequency: 392, duration: 0.42, peak: 0.062, attack: 0.012, wet: 0.14 });
+      this.tone({ type: 'square', frequency: 494, duration: 0.42, peak: 0.036, attack: 0.012, wet: 0.14 });
+      this.tone({ type: 'sawtooth', frequency: 392, duration: 0.3, peak: 0.05, attack: 0.012, wet: 0.14 }, 0.52);
+      this.tone({ type: 'square', frequency: 494, duration: 0.3, peak: 0.03, attack: 0.012, wet: 0.14 }, 0.52);
+    } else {
+      this.tone({ type: 'triangle', frequency: 640, endFrequency: 1010, duration: 0.46, peak: 0.085, attack: 0.04, wet: 0.22 });
+      this.tone({ type: 'triangle', frequency: 1010, endFrequency: 690, duration: 0.58, peak: 0.08, attack: 0.03, wet: 0.22 }, 0.46);
+      this.tone({ type: 'square', frequency: 322, duration: 1.02, peak: 0.024, attack: 0.05, wet: 0.18 });
+    }
+  }
+
+  /** Tyre screech while handbrake drifting / hard braking. */
+  vehicleSkid(intensity = 0.6): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now < this.skidUntil) return;
+    this.skidUntil = now + 0.22;
+    const power = Math.min(1, Math.max(0.15, intensity));
+    this.noise({
+      duration: 0.24,
+      attack: 0.02,
+      peak: 0.065 * power,
+      filter: 'bandpass',
+      frequency: 980,
+      endFrequency: 1320,
+      q: 1.6,
+      pan: 0.05,
+      wet: 0.06,
+    });
+    this.tone({ type: 'triangle', frequency: 760, endFrequency: 620, duration: 0.2, peak: 0.022 * power, attack: 0.02, wet: 0.05 });
+  }
+
+  /** Metal crunch when a vehicle hits walls or other vehicles. */
+  vehicleImpact(intensity = 0.6): void {
+    if (!this.ctx) return;
+    const power = Math.min(1, Math.max(0.15, intensity));
+    this.noise({ duration: 0.3, attack: 0.002, peak: 0.2 * power, filter: 'lowpass', frequency: 1900, endFrequency: 130, q: 0.8, wet: 0.16 });
+    this.noise({ duration: 0.14, attack: 0.001, peak: 0.09 * power, filter: 'bandpass', frequency: 2700, q: 2.2, wet: 0.12 });
+    this.tone({ type: 'sine', frequency: 98, endFrequency: 38, duration: 0.34, peak: 0.16 * power, wet: 0.1 });
+    this.tone({ type: 'square', frequency: 420, endFrequency: 150, duration: 0.12, peak: 0.032 * power, wet: 0.08 });
   }
 
   private loopNoise(): AudioBufferSourceNode {
@@ -621,6 +780,24 @@ export class AudioManager {
       source.disconnect();
     }
     this.ambienceSources.length = 0;
+    for (const osc of [this.engineOsc, this.engineSub]) {
+      if (!osc) continue;
+      try {
+        osc.stop();
+      } catch {
+        /* Already stopped. */
+      }
+      osc.disconnect();
+    }
+    this.engineOsc = null;
+    this.engineSub = null;
+    this.engineFilter?.disconnect();
+    this.engineHarmonicGain?.disconnect();
+    this.engineGain?.disconnect();
+    this.engineFilter = null;
+    this.engineHarmonicGain = null;
+    this.engineGain = null;
+    this.engineKind = null;
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

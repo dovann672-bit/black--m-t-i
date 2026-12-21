@@ -107,7 +107,8 @@ export const UI_TEMPLATE = `
         <div class="control-chip"><kbd>V</kbd><span>Cận chiến</span></div>
         <div class="control-chip"><kbd>Q</kbd><span>Sơ cứu</span></div>
         <div class="control-chip"><kbd>G</kbd><span>Lựu đạn</span></div>
-        <div class="control-chip"><kbd>F</kbd><span>Đèn pin</span></div>
+        <div class="control-chip"><kbd>F</kbd><span>Đèn pin / đèn pha</span></div>
+        <div class="control-chip"><kbd>E</kbd><span>Lên / xuống xe</span></div>
         <div class="control-chip"><kbd>M</kbd><span>Bản đồ</span></div>
         <div class="control-chip"><kbd>H</kbd><span>Ẩn HUD</span></div>
       </div>
@@ -289,6 +290,45 @@ export const UI_TEMPLATE = `
       </div>
     </div>
 
+    <!-- Driving HUD: shown while seated in a vehicle -->
+    <div id="vehicle-hud" class="vehicle-hud glass-panel" hidden>
+      <div class="veh-head">
+        <div class="veh-title-wrap">
+          <span class="veh-kicker">ĐANG LÁI</span>
+          <strong id="veh-name" class="veh-name">XE MÁY</strong>
+        </div>
+        <div id="veh-speed-wrap" class="veh-speed"><span id="veh-speed">0</span><small>km/h</small></div>
+      </div>
+      <div class="veh-bars">
+        <div class="veh-bar-row">
+          <span class="veh-bar-label">ĐỘ BỀN</span>
+          <div id="veh-hp-bar" class="bar veh-hp-bar"><div id="veh-hp-fill" class="bar-fill"></div></div>
+          <b id="veh-hp-text">120</b>
+        </div>
+        <div class="veh-bar-row">
+          <span class="veh-bar-label">NHIÊN LIỆU</span>
+          <div id="veh-fuel-bar" class="bar veh-fuel-bar"><div id="veh-fuel-fill" class="bar-fill"></div></div>
+          <b id="veh-fuel-text">100</b>
+        </div>
+      </div>
+      <div class="veh-status">
+        <span id="veh-view" class="veh-chip">GÓC NHÌN: SAU XE</span>
+        <span id="veh-lights" class="veh-chip">ĐÈN PHA: BẬT</span>
+        <span id="veh-nitro" class="veh-chip nitro" hidden>NITRO</span>
+        <span id="veh-brake" class="veh-chip warn" hidden>PHANH TAY</span>
+      </div>
+      <div class="veh-hints">
+        <span><kbd>W</kbd><kbd>S</kbd> Ga · Phanh</span>
+        <span><kbd>A</kbd><kbd>D</kbd> Lái</span>
+        <span><kbd>Space</kbd> Phanh tay</span>
+        <span><kbd>Shift</kbd> Nitro</span>
+        <span><kbd>F</kbd> Đèn pha</span>
+        <span><kbd>H</kbd> Còi</span>
+        <span><kbd>V</kbd>/<kbd>C</kbd> Đổi góc nhìn</span>
+        <span class="veh-exit"><kbd>E</kbd> <b id="veh-exit-text">Xuống xe</b></span>
+      </div>
+    </div>
+
     <!-- Center: crosshair, hitmarker, prompt, lock hint -->
     <div class="hud-center">
       <div id="crosshair" class="crosshair" aria-hidden="true">
@@ -356,7 +396,7 @@ export const UI_TEMPLATE = `
       <button type="button" class="mobile-btn mid" data-mobile="heal">SƠ CỨU<small id="mobile-heal-count">2</small></button>
       <button type="button" class="mobile-btn mid" data-mobile="interact">TƯƠNG TÁC</button>
       <button type="button" class="mobile-btn mid" data-mobile="reload">NẠP</button>
-      <button type="button" class="mobile-btn mid" data-mobile="crouch">NGỒI</button>
+      <button type="button" id="mobile-crouch-btn" class="mobile-btn mid" data-mobile="crouch">NGỒI</button>
       <button type="button" class="mobile-btn mid" data-mobile="sprint">CHẠY</button>
       <button type="button" class="mobile-btn mid" data-mobile="jump">NHẢY</button>
       <button type="button" class="mobile-btn big" data-mobile="aim">NGẮM</button>
@@ -472,6 +512,7 @@ export const UI_TEMPLATE = `
             <div><i class="lg armory"></i><span>Trạm Trang Bị</span></div>
             <div><i class="lg gen"></i><span>Máy phát điện</span></div>
             <div><i class="lg crate"></i><span>Hòm tiếp tế / y tế / phế liệu</span></div>
+            <div><i class="lg vehicle"></i><span>Phương tiện có thể lái (xe máy, sedan, cứu thương)</span></div>
             <div><i class="lg extract"></i><span>Bãi đáp di tản (khi mở khóa)</span></div>
           </div>
         </div>

@@ -91,6 +91,21 @@ export class MinimapRenderer {
         ctx.strokeStyle = 'rgba(0,0,0,0.7)';
         ctx.lineWidth = 1;
         ctx.stroke();
+      } else if (item.kind === 'vehicle') {
+        const vw = tactical ? 6.2 : 4.2;
+        const vh = vw * 0.62;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.fillStyle = '#a8ecff';
+        ctx.strokeStyle = 'rgba(4, 14, 22, 0.85)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(-vw, -vh, vw * 2, vh * 2, 1.6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(8, 26, 38, 0.82)';
+        ctx.fillRect(-vw * 0.42, -vh * 0.72, vw * 0.84, vh * 0.55);
+        ctx.restore();
       } else {
         let color = '#ffb44a';
         if (item.kind === 'medkit') color = '#6dffa8';

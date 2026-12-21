@@ -9,6 +9,7 @@ import { WeatherSystem } from './WeatherSystem';
 import { Player } from './Player';
 import { WeaponSystem, type ShotPayload, type WeaponUiState } from './WeaponSystem';
 import { EnemyManager, enemyXpValue, type EnemyEntity, type EnemyKind } from './EnemyManager';
+import { VehicleSystem, getVehicleSpec, type VehicleHudView, type VehicleKind } from './VehicleSystem';
 import { loadProfile, saveProfile, type PlayerProfile } from './WeaponData';
 
 export type GameMode = 'survival' | 'defense';
@@ -105,6 +106,7 @@ export interface HudSnapshot {
   defense: DefenseHudView | null;
   boss: BossHudView | null;
   prompt: PromptView | null;
+  vehicle: VehicleHudView | null;
   enemies: MinimapEnemy[];
   interactables: MinimapInteractable[];
   markers: MinimapMarker[];
@@ -246,6 +248,7 @@ export class Game {
   readonly map: OpenMapBuilder;
   readonly weather: WeatherSystem;
   readonly enemies: EnemyManager;
+  readonly vehicles: VehicleSystem;
   readonly profile: PlayerProfile;
 
   state: GameState = 'title';
@@ -340,6 +343,13 @@ export class Game {
     this.weather = new WeatherSystem(this.engine, this.audio);
     this.enemies = new EnemyManager(this.engine, this.map, this.audio);
     this.initialInteractables = this.map.getInteractables().map((item) => ({ id: item.id, active: item.active }));
+    // Created after the snapshot above so vehicle rings/prompts are owned by
+    // VehicleSystem instead of resetMapState().
+    this.vehicles = new VehicleSystem(this.engine, this.map, this.enemies, this.audio);
+    this.vehicles.callbacks = {
+      onToast: (message, tone) => this.pushToast(message, tone),
+      onSparks: (point, normal, count, color) => this.spawnSparks(point, normal, count, color, 0.1, 3.4, 0.38, 0.34),
+    };
 
     this.buildPools();
 
@@ -510,6 +520,7 @@ export class Game {
     if (this.disposed) return;
     this.cleanupRun();
     this.resetMapState();
+    this.vehicles.reset();
     this.mode = mode;
     this.state = 'playing';
     this.uiBlocked = false;
@@ -588,6 +599,7 @@ export class Game {
     if (this.disposed) return;
     this.cleanupRun();
     this.resetMapState();
+    this.vehicles.reset();
     this.state = 'title';
     this.uiBlocked = false;
     this.currentInteractable = null;
@@ -604,6 +616,7 @@ export class Game {
     this.state = 'paused';
     this.input.exitPointerLock();
     this.audio.setLowHP(false);
+    this.audio.setVehicleState(null);
     this.hooks.onStateChange?.('paused');
   }
 
@@ -638,6 +651,7 @@ export class Game {
     this.uiBlocked = true;
     this.input.exitPointerLock();
     this.input.clearMouseButtons();
+    this.audio.setVehicleState(null);
   }
 
   private openTacticalMap(): void {
@@ -689,6 +703,15 @@ export class Game {
 
   private handleEnemyHitPlayer(damage: number, source: THREE.Vector3, _kind: EnemyKind): void {
     if (this.state !== 'playing' || this.uiBlocked || !this.player) return;
+    const vehicle = this.player.currentVehicle;
+    if (vehicle) {
+      // While driving, the bodywork soaks most of the claw damage before the driver.
+      // A motorbike caught at a crawl has no shell to hide behind — riders get
+      // dragged down at full force, so never linger still on two wheels.
+      const exposed = vehicle.spec.kind === 'motorbike' && vehicle.flatSpeed < 2.4;
+      this.vehicles.damageVehicle(vehicle, damage * (exposed ? 1 : 0.55), source);
+      return;
+    }
     this.player.takeDamage(damage, source);
   }
 
@@ -1170,12 +1193,34 @@ export class Game {
       this.currentPrompt = null;
       return;
     }
+    const player = this.player;
+    if (player.currentVehicle) {
+      const hud = this.vehicles.getHudView(player);
+      this.currentInteractable = null;
+      this.currentPrompt = {
+        key: 'E',
+        title: 'XUỐNG XE',
+        subtitle: hud?.canExit ? 'Đang đứng yên — bước ra bên cạnh xe' : 'Giảm tốc độ để xuống xe an toàn',
+        tone: hud?.canExit ? 'cyan' : 'amber',
+      };
+      return;
+    }
     const item = this.map.findInteractable(this.player.position, 0.5);
     this.currentInteractable = item;
     this.currentPrompt = item ? this.describeInteractable(item) : null;
   }
 
   private describeInteractable(item: Interactable): PromptView {
+    if (item.type === 'vehicle') {
+      const kind = (item.data.kind as VehicleKind | undefined) ?? 'sedan';
+      const spec = getVehicleSpec(kind);
+      return {
+        key: 'E',
+        title: `LÁI ${spec.label}`,
+        subtitle: spec.description,
+        tone: 'cyan',
+      };
+    }
     if (item.type === 'armory') {
       return {
         key: 'E',
@@ -1231,7 +1276,25 @@ export class Game {
       this.lootCrate(item);
     } else if (item.type === 'helipad') {
       this.extract();
+    } else if (item.type === 'vehicle') {
+      this.enterVehicle(item);
     }
+  }
+
+  private enterVehicle(item: Interactable): void {
+    const player = this.player;
+    if (!player || player.currentVehicle) return;
+    if (!this.vehicles.enter(player, item.id)) {
+      this.audio.empty();
+      return;
+    }
+    const hud = this.vehicles.getHudView(player);
+    this.currentInteractable = null;
+    this.currentPrompt = null;
+    this.pushToast(
+      `${hud?.label ?? 'Xe'} — [W/S] ga & phanh · [A/D] lái · [Space] phanh tay · [Shift] nitro · [F] đèn pha · [H] còi · [V/C] góc nhìn · [E] xuống xe`,
+      'good',
+    );
   }
 
   private activateGenerator(item: Interactable): void {
@@ -1791,6 +1854,7 @@ export class Game {
       defense: this.getDefenseView(),
       boss: this.getBossView(),
       prompt: this.state === 'playing' && !this.uiBlocked ? this.currentPrompt : null,
+      vehicle: player?.currentVehicle ? this.vehicles.getHudView(player) : null,
       enemies: minimapEnemies,
       interactables,
       markers,
@@ -1821,7 +1885,7 @@ export class Game {
 
   private updateSprintNoise(dt: number): void {
     const player = this.player;
-    if (!player) return;
+    if (!player || player.currentVehicle) return;
     if (player.sprinting && player.grounded) {
       this.footstepNoiseTimer -= dt;
       if (this.footstepNoiseTimer <= 0) {
@@ -1895,6 +1959,8 @@ export class Game {
     this.input.mobile.aim = false;
     this.audio.setLowHP(false);
     this.lowHpAudio = false;
+    if (this.player?.currentVehicle) this.vehicles.exit(this.player, true);
+    this.vehicles.releaseAll();
 
     if (this.weapons) {
       this.weapons.dispose();
@@ -1948,10 +2014,12 @@ export class Game {
   private endRun(outcome: 'death' | 'extract'): void {
     if (this.state !== 'playing') return;
     this.state = 'gameover';
+    if (this.player?.currentVehicle) this.vehicles.exit(this.player, true);
     this.input.exitPointerLock();
     this.input.clearMouseButtons();
     this.input.keys.clear();
     this.audio.setLowHP(false);
+    this.audio.setVehicleState(null);
     this.lowHpAudio = false;
     this.post.setLowHP(0);
 
@@ -2024,27 +2092,48 @@ export class Game {
           if (input.wasPressed('KeyM')) this.openTacticalMap();
         }
         if (this.state === 'playing' && !this.uiBlocked) {
-          if (input.wasPressed('KeyH')) this.hooks.onToggleHud?.();
+          const driving = player.currentVehicle !== null;
+          let exitedVehicle = false;
+          if (input.wasPressed('KeyH')) {
+            if (driving) this.vehicles.horn(player);
+            else this.hooks.onToggleHud?.();
+          }
           if (input.wasPressed('KeyF')) {
-            player.toggleFlashlight();
-            this.audio.interact();
+            if (driving) this.vehicles.toggleHeadlights(player);
+            else {
+              player.toggleFlashlight();
+              this.audio.interact();
+            }
           }
           if (input.wasPressed('KeyQ')) {
             if (!player.useMedkit() && player.medkits <= 0) this.audio.empty();
           }
           if (this.meleeCooldown > 0) this.meleeCooldown = Math.max(0, this.meleeCooldown - dt);
-          if (input.wasPressed('KeyV')) this.tryMelee();
-          if (input.wasPressed('KeyG')) this.tryThrowGrenade();
+          if (input.wasPressed('KeyV')) {
+            if (driving) this.vehicles.toggleCamera();
+            else this.tryMelee();
+          }
+          if (input.wasPressed('KeyC') && driving) this.vehicles.toggleCamera();
+          if (input.wasPressed('KeyG')) {
+            if (driving) this.vehicles.horn(player);
+            else this.tryThrowGrenade();
+          }
+          if (driving && input.wasPressed('KeyE')) {
+            exitedVehicle = this.vehicles.exit(player);
+          }
 
           player.update(dt, this.elapsed, settings);
           this.post.setAiming(player.aiming);
           this.post.setSprint(player.sprinting);
 
           if (player.alive) {
+            this.vehicles.update(dt, this.elapsed, settings, player, input);
             weapons.update(dt, this.elapsed, settings);
             if (this.state === 'playing') {
               this.updateInteractionPrompt();
-              if (this.currentInteractable && input.wasPressed('KeyE')) {
+              // The same E key-down that just got the driver out must not
+              // immediately re-seat them into the vehicle they left behind.
+              if (this.currentInteractable && input.wasPressed('KeyE') && !exitedVehicle) {
                 const target = this.currentInteractable;
                 this.interact(target);
               }
@@ -2112,6 +2201,7 @@ export class Game {
     this.player?.dispose();
     this.weapons = null;
     this.player = null;
+    this.vehicles.dispose();
     this.enemies.dispose();
     this.weather.dispose();
     this.map.dispose();

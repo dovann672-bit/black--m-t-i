@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Engine } from './Engine';
 import type { PBRTextureSet, SignTextures } from './TextureFactory';
+import type { VehicleKind } from './VehicleModels';
 
 export const MAP_HALF = 90;
 
@@ -130,7 +131,7 @@ export interface Ramp {
 
 export interface Interactable {
   id: string;
-  type: 'armory' | 'generator' | 'crate' | 'helipad';
+  type: 'armory' | 'generator' | 'crate' | 'helipad' | 'vehicle';
   label: string;
   position: THREE.Vector3;
   radius: number;
@@ -140,6 +141,21 @@ export interface Interactable {
   highlight?: THREE.Mesh;
   light?: THREE.PointLight;
   dynamic?: boolean;
+}
+
+export interface VehicleSpawn {
+  kind: VehicleKind;
+  x: number;
+  z: number;
+  yaw: number;
+  color: number;
+}
+
+export interface CircleHit {
+  hit: boolean;
+  nx: number;
+  nz: number;
+  depth: number;
 }
 
 export interface MapRayHit {
@@ -274,6 +290,7 @@ export class OpenMapBuilder {
   readonly root = new THREE.Group();
   readonly colliders: BoxCollider[] = [];
   readonly interactables: Interactable[] = [];
+  readonly vehicleSpawns: VehicleSpawn[] = [];
   readonly zones = ZONES;
   readonly playerStart = new THREE.Vector3(0, 0, 76);
   readonly bossSpawn = new THREE.Vector3(62, 0, 18);
@@ -672,6 +689,41 @@ export class OpenMapBuilder {
     return mesh;
   }
 
+  private registerHash(collider: BoxCollider): void {
+    const x0 = Math.floor(collider.minX / 8);
+    const z0 = Math.floor(collider.minZ / 8);
+    const x1 = Math.floor(collider.maxX / 8);
+    const z1 = Math.floor(collider.maxZ / 8);
+    for (let x = x0; x <= x1; x++) {
+      for (let z = z0; z <= z1; z++) {
+        const key = `${x},${z}`;
+        let bucket = this.hash.get(key);
+        if (!bucket) {
+          bucket = [];
+          this.hash.set(key, bucket);
+        }
+        if (!bucket.includes(collider)) bucket.push(collider);
+      }
+    }
+  }
+
+  private unregisterHash(collider: BoxCollider): void {
+    const x0 = Math.floor(collider.minX / 8);
+    const z0 = Math.floor(collider.minZ / 8);
+    const x1 = Math.floor(collider.maxX / 8);
+    const z1 = Math.floor(collider.maxZ / 8);
+    for (let x = x0; x <= x1; x++) {
+      for (let z = z0; z <= z1; z++) {
+        const key = `${x},${z}`;
+        const bucket = this.hash.get(key);
+        if (!bucket) continue;
+        const index = bucket.indexOf(collider);
+        if (index >= 0) bucket.splice(index, 1);
+        if (bucket.length === 0) this.hash.delete(key);
+      }
+    }
+  }
+
   private addCollider(
     minX: number,
     minZ: number,
@@ -683,22 +735,46 @@ export class OpenMapBuilder {
   ): BoxCollider {
     const collider: BoxCollider = { minX, minZ, maxX, maxZ, minY, maxY, tag };
     this.colliders.push(collider);
-    const x0 = Math.floor(minX / 8);
-    const z0 = Math.floor(minZ / 8);
-    const x1 = Math.floor(maxX / 8);
-    const z1 = Math.floor(maxZ / 8);
-    for (let x = x0; x <= x1; x++) {
-      for (let z = z0; z <= z1; z++) {
-        const key = `${x},${z}`;
-        let bucket = this.hash.get(key);
-        if (!bucket) {
-          bucket = [];
-          this.hash.set(key, bucket);
-        }
-        bucket.push(collider);
-      }
-    }
+    this.registerHash(collider);
     return collider;
+  }
+
+  /** Registers a collider whose AABB will be moved every frame by moving vehicles. */
+  createDynamicCollider(tag: string): BoxCollider {
+    const collider: BoxCollider = { minX: 0, maxX: 0, minZ: 0, maxZ: 0, minY: 0, maxY: 1.4, tag };
+    this.colliders.push(collider);
+    return collider;
+  }
+
+  updateDynamicCollider(collider: BoxCollider, minX: number, minZ: number, maxX: number, maxZ: number, minY: number, maxY: number): void {
+    if (
+      collider.minX === minX &&
+      collider.maxX === maxX &&
+      collider.minZ === minZ &&
+      collider.maxZ === maxZ &&
+      collider.minY === minY &&
+      collider.maxY === maxY
+    ) {
+      return;
+    }
+    this.unregisterHash(collider);
+    collider.minX = minX;
+    collider.maxX = maxX;
+    collider.minZ = minZ;
+    collider.maxZ = maxZ;
+    collider.minY = minY;
+    collider.maxY = maxY;
+    this.registerHash(collider);
+  }
+
+  removeDynamicCollider(collider: BoxCollider): void {
+    this.unregisterHash(collider);
+    const index = this.colliders.indexOf(collider);
+    if (index >= 0) this.colliders.splice(index, 1);
+  }
+
+  addInteractable(item: Interactable): void {
+    this.interactables.push(item);
   }
 
   private addPlatform(minX: number, minZ: number, maxX: number, maxZ: number, y: number): void {
@@ -1642,50 +1718,11 @@ export class OpenMapBuilder {
   }
 
   private addMotorbike(x: number, z: number, rotY: number, bodyColor: number): void {
-    const group = new THREE.Group();
-    group.position.set(x, 0, z);
-    group.rotation.y = rotY;
-    this.root.add(group);
-    const bodyMaterial = new THREE.MeshStandardMaterial({ color: bodyColor, metalness: 0.42, roughness: 0.48 });
-    const addLocal = (
-      geometry: THREE.BufferGeometry,
-      material: THREE.Material,
-      px: number,
-      py: number,
-      pz: number,
-      sx = 1,
-      sy = 1,
-      sz = 1,
-      rx = 0,
-      ry = 0,
-      rz = 0,
-    ): THREE.Mesh => {
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.position.set(px, py, pz);
-      mesh.scale.set(sx, sy, sz);
-      mesh.rotation.set(rx, ry, rz);
-      mesh.castShadow = true;
-      group.add(mesh);
-      return mesh;
-    };
-    addLocal(this.wheelGeometry, this.mats.dark, 0, 0.31, 0.63, 1, 1, 1, 0, Math.PI / 2, 0);
-    addLocal(this.wheelGeometry, this.mats.dark, 0, 0.31, -0.63, 1, 1, 1, 0, Math.PI / 2, 0);
-    addLocal(this.unitBox, this.mats.dark, 0, 0.52, 0, 0.18, 0.16, 1.05);
-    addLocal(this.unitBox, bodyMaterial, 0, 0.78, 0.14, 0.3, 0.24, 0.62);
-    addLocal(this.unitBox, this.mats.dark, 0, 0.4, -0.08, 0.34, 0.32, 0.42);
-    addLocal(this.unitBox, this.mats.dark, 0, 0.85, -0.4, 0.28, 0.1, 0.58);
-    addLocal(this.unitBox, bodyMaterial, 0, 0.66, 0.63, 0.24, 0.3, 0.1);
-    addLocal(this.unitBox, this.mats.dark, 0, 0.43, 0.63, 0.62, 0.05, 0.05);
-    addLocal(this.unitCylinder, this.mats.dark, 0, 0.98, 0.62, 0.03, 0.55, 0.03, 0, 0, Math.PI / 2);
-    addLocal(this.unitCylinder, this.mats.dark, 0, 1.04, 0.64, 0.02, 0.42, 0.02, Math.PI / 2, 0, 0);
-    addLocal(this.unitBox, this.mats.dark, 0, 0.33, -0.12, 0.08, 0.08, 0.9, 0, 0, 0);
-    addLocal(this.unitCylinder, this.mats.metal, 0.17, 0.36, -0.18, 0.035, 1.0, 0.035, Math.PI / 2, 0, 0);
-    addLocal(this.unitSphere, this.mats.bulb, 0, 0.9, 0.7, 0.07, 0.07, 0.07);
-    addLocal(this.unitBox, this.mats.white, 0, 0.58, -0.95, 0.18, 0.11, 0.02);
-    group.updateWorldMatrix(true, true);
-    const box = new THREE.Box3().setFromObject(group);
-    this.addCollider(box.min.x, box.min.z, box.max.x, box.max.z, 0, 1.1, 'motorbike');
-    this.addBuildingFootprint(box.min.x, box.min.z, box.max.x, box.max.z, 'cover');
+    this.vehicleSpawns.push({ kind: 'motorbike', x, z, yaw: rotY + Math.PI, color: bodyColor });
+  }
+
+  private addSedan(x: number, z: number, rotY: number, bodyColor: number): void {
+    this.vehicleSpawns.push({ kind: 'sedan', x, z, yaw: rotY + Math.PI, color: bodyColor });
   }
 
   private addTent(x: number, z: number, w: number, d: number, rotY: number, medical: boolean): void {
@@ -1909,53 +1946,7 @@ export class OpenMapBuilder {
   }
 
   private addAmbulance(x: number, z: number, rotY: number): void {
-    const group = new THREE.Group();
-    group.position.set(x, 0, z);
-    group.rotation.y = rotY;
-    this.root.add(group);
-    const addLocal = (
-      geometry: THREE.BufferGeometry,
-      material: THREE.Material,
-      px: number,
-      py: number,
-      pz: number,
-      sx: number,
-      sy: number,
-      sz: number,
-      rx = 0,
-      ry = 0,
-      rz = 0,
-    ): THREE.Mesh => {
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.position.set(px, py, pz);
-      mesh.scale.set(sx, sy, sz);
-      mesh.rotation.set(rx, ry, rz);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      group.add(mesh);
-      return mesh;
-    };
-    addLocal(this.unitBox, this.mats.dark, 0, 0.58, 0, 2.15, 0.25, 4.4);
-    addLocal(this.unitBox, this.mats.white, 0, 1.55, -0.25, 2.1, 1.7, 3.4);
-    addLocal(this.unitBox, this.mats.white, 0, 1.25, 1.65, 2.0, 0.9, 1.0);
-    addLocal(this.unitBox, this.mats.red, 0, 1.55, -0.25, 2.14, 0.22, 3.42);
-    addLocal(this.unitBox, this.mats.red, 0, 1.1, -0.25, 2.12, 0.12, 3.44);
-    addLocal(this.unitBox, this.mats.glass, 0, 1.55, 1.63, 1.75, 0.62, 0.04);
-    for (const sx of [-1, 1]) {
-      addLocal(this.unitBox, this.mats.glass, sx * 1.06, 1.58, 0.35, 0.04, 0.58, 1.0);
-      for (const pz of [1.45, -1.35]) {
-        addLocal(this.unitCylinder, this.mats.dark, sx * 1.02, 0.37, pz, 0.36, 0.26, 0.36, 0, 0, Math.PI / 2);
-      }
-      addLocal(this.unitSphere, this.mats.redBulb, sx * 0.65, 2.48, 0.65, 0.08, 0.08, 0.08);
-    }
-    addLocal(this.unitBox, this.mats.red, 0, 1.6, -1.97, 0.7, 0.2, 0.02);
-    addLocal(this.unitBox, this.mats.red, 0, 1.6, -1.97, 0.2, 0.7, 0.02);
-    group.updateWorldMatrix(true, true);
-    const beaconWorld = group.localToWorld(new THREE.Vector3(0, 2.45, 0.65));
-    this.addBeacon(beaconWorld.x, beaconWorld.y, beaconWorld.z, 0xffa01a, 2.2, 3.1);
-    const box = new THREE.Box3().setFromObject(group);
-    this.addCollider(box.min.x, box.min.z, box.max.x, box.max.z, 0, 2.8, 'ambulance');
-    this.addBuildingFootprint(box.min.x, box.min.z, box.max.x, box.max.z, 'vehicle');
+    this.vehicleSpawns.push({ kind: 'ambulance', x, z, yaw: rotY + Math.PI, color: 0xdfe6ea });
   }
 
   // ---------------------------------------------------------------------------
@@ -2299,7 +2290,7 @@ export class OpenMapBuilder {
 
     this.addMotorbike(-62.8, -50, 0.4, 0x24445e);
     this.addMotorbike(-63.5, -46.6, -0.2, 0x6f2222);
-    this.addMotorbike(-45, -62, 1.3, 0x3c3c3c);
+    this.addMotorbike(-56.8, -62.4, 1.3, 0x3c3c3c);
     this.addMotorbike(-49, 3.2, -1.1, 0x2f4f3f);
 
     this.addVendorCart(-63, -24, 0.15);
@@ -2683,6 +2674,7 @@ export class OpenMapBuilder {
     this.addVendorCart(19, 11.6, Math.PI + 0.1);
     this.addMotorbike(-29, 31, 1.1, 0x2e4658);
     this.addMotorbike(31, 34, -0.8, 0x632525);
+    this.addSedan(7.6, 16.6, Math.PI / 2, 0x8a2027);
 
     for (let i = 0; i < 10; i++) {
       this.addCrateInstance(-27 + i * 6.4, 0.28, 30 + (i % 3) * 0.7, i * 0.4, 0.55, false);
@@ -2779,6 +2771,8 @@ export class OpenMapBuilder {
     this.addAmbulance(48, -14, -0.32);
     this.addMotorbike(72, 6, 0.8, 0x3d3d3d);
     this.addMotorbike(73.4, 4.8, 1.2, 0x6c2b22);
+    this.addSedan(61.5, 15.5, -Math.PI, 0x2b3f55);
+    this.addSedan(62, -15.5, 0, 0x4b5157);
 
     const boothX = 72.5;
     const boothZ = 26;
@@ -2971,7 +2965,7 @@ export class OpenMapBuilder {
     for (const [x, z] of [
       [-40, 56],
       [16, 68],
-      [-24, 48.6],
+      [-24, 50.8],
     ] as const) {
       this.addMotorbike(x, z, 0.4, 0x38434f);
     }
@@ -3331,6 +3325,83 @@ export class OpenMapBuilder {
     }
   }
 
+  /**
+   * Pushes a circle out of every overlapping box collider and reports the
+   * accumulated contact normal so moving vehicles can slide along walls,
+   * lose speed on impact and never get stuck inside geometry.
+   */
+  collideCircleWithNormal(
+    position: THREE.Vector3,
+    radius: number,
+    height = 1.6,
+    ignoreTag = '',
+  ): CircleHit {
+    const near = this.queryColliders(
+      position.x - radius - 0.5,
+      position.z - radius - 0.5,
+      position.x + radius + 0.5,
+      position.z + radius + 0.5,
+    );
+    let nx = 0;
+    let nz = 0;
+    let depth = 0;
+    for (const collider of near) {
+      if (ignoreTag && collider.tag === ignoreTag) continue;
+      if (collider.maxY <= position.y + 0.45) continue;
+      if (collider.minY >= position.y + height) continue;
+      const closestX = Math.max(collider.minX, Math.min(position.x, collider.maxX));
+      const closestZ = Math.max(collider.minZ, Math.min(position.z, collider.maxZ));
+      let dx = position.x - closestX;
+      let dz = position.z - closestZ;
+      const distSq = dx * dx + dz * dz;
+      if (distSq >= radius * radius) continue;
+      let pushX = 0;
+      let pushZ = 0;
+      let push = 0;
+      if (distSq > 1e-8) {
+        const distance = Math.sqrt(distSq);
+        push = radius - distance;
+        pushX = dx / distance;
+        pushZ = dz / distance;
+      } else {
+        const left = position.x - collider.minX;
+        const right = collider.maxX - position.x;
+        const back = position.z - collider.minZ;
+        const front = collider.maxZ - position.z;
+        const minimum = Math.min(left, right, back, front);
+        if (minimum === left) {
+          pushX = -1;
+          pushZ = 0;
+          push = left + radius;
+        } else if (minimum === right) {
+          pushX = 1;
+          pushZ = 0;
+          push = right + radius;
+        } else if (minimum === back) {
+          pushX = 0;
+          pushZ = -1;
+          push = back + radius;
+        } else {
+          pushX = 0;
+          pushZ = 1;
+          push = front + radius;
+        }
+      }
+      position.x += pushX * push;
+      position.z += pushZ * push;
+      nx += pushX * push;
+      nz += pushZ * push;
+      depth += push;
+    }
+    const len = Math.hypot(nx, nz);
+    if (len > 1e-6) {
+      nx /= len;
+      nz /= len;
+      return { hit: true, nx, nz, depth };
+    }
+    return { hit: false, nx: 0, nz: 0, depth };
+  }
+
   groundHeightAt(x: number, z: number, feetY: number, stepHeight = 0.55): number {
     let best = 0;
     for (const platform of this.platforms) {
@@ -3393,11 +3464,12 @@ export class OpenMapBuilder {
     return { distance: tmin, normal };
   }
 
-  raycast(origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number): MapRayHit | null {
+  raycast(origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number, ignoreTag = ''): MapRayHit | null {
     const dir = direction.clone().normalize();
     let bestDistance = maxDistance + 1;
     let best: MapRayHit | null = null;
     const test = (collider: BoxCollider): void => {
+      if (ignoreTag && collider.tag === ignoreTag) return;
       const hit = this.intersectAabb(origin, dir, collider, maxDistance);
       if (!hit || hit.distance >= bestDistance) return;
       bestDistance = hit.distance;
