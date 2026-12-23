@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
+import { availableModels } from 'virtual:available-models';
 import type { Engine } from './Engine';
 import type { AudioManager, ZombieVoice } from './AudioManager';
 import type { OpenMapBuilder } from './OpenMapBuilder';
@@ -1199,11 +1200,14 @@ export class EnemyManager {
 
   private async loadModels(): Promise<void> {
     const loader = new GLTFLoader();
+    const modelSet = new Set(availableModels);
     const kinds: EnemyKind[] = ['walker', 'runner', 'brute', 'spitter', 'stalker'];
     await Promise.all(
       kinds.map(async (kind) => {
+        const filename = `zombie_${kind}_vn.glb`;
+        if (!modelSet.has(filename)) return;
         try {
-          const gltf = await loader.loadAsync(`./models/zombie_${kind}_vn.glb`);
+          const gltf = await loader.loadAsync(`./models/${filename}`);
           if (this.disposed) return;
           const scene = gltf.scene;
           scene.updateMatrixWorld(true);

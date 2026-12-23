@@ -270,7 +270,7 @@ export class PostProcessing {
     if (enabled && !this.gtaoPass) {
       // Screen-Space Ambient Occlusion (UE5 Mode): grounds motorbike, stool and building corners.
       const pass = new GTAOPass(this.scene, this.camera, this.width, this.height);
-      this.insertPassBefore(pass, this.bloomPass);
+      this.insertPassBefore(pass, this.ssrPass ?? this.bloomPass);
       this.gtaoPass = pass;
     }
     if (this.gtaoPass) this.gtaoPass.enabled = enabled;
