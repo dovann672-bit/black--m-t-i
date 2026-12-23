@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import { buildUthPropGeometries, type UthPropKind, type UthRect } from './UthProps';
 import type { Engine } from './Engine';
 import type { PBRTextureSet, SignTextures } from './TextureFactory';
 import type { VehicleKind } from './VehicleModels';
@@ -248,6 +250,152 @@ interface BeaconEntry {
   phase: number;
 }
 
+interface UthMetaLight {
+  kind: string;
+  pos: [number, number, number];
+  color: string;
+  intensity: number;
+  distance: number;
+}
+
+interface UthMeta {
+  name: string;
+  origin: [number, number, number];
+  bounds_local: { min: [number, number, number]; max: [number, number, number] };
+  palette_b: Record<string, [number, number, number, number]>;
+  lights: UthMetaLight[];
+  gates: Record<string, [number, number]>;
+  lanes_x: number[];
+}
+
+interface UthPropPlacement {
+  x: number;
+  z: number;
+  rot?: number;
+  scale?: number;
+}
+
+const UTH_PROP_Y = 0.07;
+const UTH_HALF_PI = Math.PI / 2;
+
+// Local UTH campus coordinates (origin = meta.origin). Vehicles keep Gate 2,
+// the forecourt axis, both lanes (|x| 8.2..12.5), the open yard and the pool
+// corridor clear of every prop; colliders mirror these footprints.
+const UTH_PROPS: Record<UthPropKind, UthPropPlacement[]> = {
+  barrier: [
+    // along the front wall, clear of Gates 1/2/3 and the vehicle lanes
+    { x: -14.6, z: 0.78 },
+    { x: -7.0, z: 0.78 },
+    { x: 6.2, z: 0.78 },
+    { x: 14.2, z: 0.78 },
+    { x: 20.6, z: 0.78 },
+    { x: 23.8, z: 0.78 },
+    // forecourt, flanking the Hall A steps
+    { x: -6.95, z: 11.65 },
+    { x: 6.95, z: 11.65 },
+    // around the flagpole
+    { x: 19.9, z: 12.6, rot: 0.4 },
+    { x: 23.3, z: 12.6, rot: -0.4 },
+    { x: 21.6, z: 13.65 },
+    // west flank of the helipad
+    { x: 2.3, z: 27.3, rot: UTH_HALF_PI },
+    { x: 2.3, z: 34.7, rot: UTH_HALF_PI },
+    // equipment station / generator (kept west of the yard driving corridor)
+    { x: -6.8, z: 38.35 },
+    { x: -3.5, z: 38.35 },
+    // south ends of the arcades
+    { x: -13.9, z: 43.05 },
+    { x: 13.9, z: 43.05 },
+    // back stage by the Khu F stair ramp
+    { x: -13.1, z: 44.2 },
+    // pool guard rail along the south deck
+    { x: 14.8, z: 53.35 },
+    { x: 16.8, z: 53.35 },
+    { x: 18.8, z: 53.35 },
+    { x: 20.8, z: 53.35 },
+    { x: 22.8, z: 53.35 },
+  ],
+  // Canteen: 6 tables in two rows leaving the counter lane (x~-5.4), the
+  // central aisle (x~-2.1), the colonnade mouth and the Gate 4 doorway pocket
+  // clear + 3 tables under the vaulted canopy + 1 on the open pool terrace.
+  table: [
+    { x: -3.8, z: 44.95 },
+    { x: -0.4, z: 45.05 },
+    { x: 2.55, z: 45.05 },
+    { x: -3.8, z: 49.9 },
+    { x: -0.4, z: 49.9 },
+    { x: 2.55, z: 49.9 },
+    { x: -5.2, z: 53.15 },
+    { x: -2.2, z: 53.15 },
+    { x: 1.0, z: 53.15 },
+    { x: 4.8, z: 53.15 },
+  ],
+  planter: [
+    { x: -13.2, z: 6.2 },
+    { x: 13.2, z: 5.4 },
+    { x: -7.4, z: 10.55 },
+    { x: 7.4, z: 10.55 },
+    { x: -14.15, z: 19.2 },
+    { x: 14.15, z: 19.2 },
+    { x: -14.15, z: 41.0 },
+    { x: 14.15, z: 41.0 },
+    { x: -11.0, z: 55.0 },
+    { x: -5.6, z: 55.0 },
+  ],
+  lamp: [
+    { x: -13.6, z: 10.6 },
+    { x: 13.6, z: 10.6 },
+    { x: -14.2, z: 20.6 },
+    { x: 14.2, z: 20.6 },
+    { x: -14.2, z: 39.2 },
+    { x: 14.2, z: 39.2 },
+    { x: 12.95, z: 43.9 },
+    { x: 12.9, z: 53.4 },
+  ],
+  bench: [
+    { x: -7.1, z: 8.0 },
+    { x: 7.1, z: 8.0 },
+    { x: 17.2, z: 9.6 },
+    { x: -14.45, z: 25.2, rot: UTH_HALF_PI },
+    { x: 14.45, z: 25.2, rot: UTH_HALF_PI },
+    { x: -14.45, z: 31.0, rot: UTH_HALF_PI },
+    { x: 14.45, z: 31.0, rot: UTH_HALF_PI },
+    { x: -14.45, z: 37.0, rot: UTH_HALF_PI },
+    { x: 14.45, z: 37.0, rot: UTH_HALF_PI },
+    { x: 13.9, z: 44.6 },
+    { x: 16.8, z: 54.2 },
+    { x: 21.2, z: 54.2 },
+  ],
+  bike: [
+    // row of 10 parked bikes in the main painted bay (x -11.5..-3.5, z 40..42.2)
+    { x: -10.65, z: 41.1 },
+    { x: -9.95, z: 41.08 },
+    { x: -9.25, z: 41.12 },
+    { x: -8.55, z: 41.09 },
+    { x: -7.85, z: 41.11 },
+    { x: -7.15, z: 41.08 },
+    { x: -6.45, z: 41.12 },
+    { x: -5.75, z: 41.1 },
+    { x: -5.05, z: 41.08 },
+    { x: -4.35, z: 41.11 },
+    // 4 bikes nose-in along the west bay (x -12.15..-10.35, z 32.6..36.2)
+    { x: -11.25, z: 32.95, rot: UTH_HALF_PI, scale: 0.88 },
+    { x: -11.25, z: 33.85, rot: UTH_HALF_PI, scale: 0.88 },
+    { x: -11.25, z: 34.75, rot: UTH_HALF_PI, scale: 0.88 },
+    { x: -11.25, z: 35.65, rot: UTH_HALF_PI, scale: 0.88 },
+  ],
+};
+
+/** [halfX, halfZ, height] of each prop's footprint at scale 1. */
+const UTH_PROP_HALF: Record<UthPropKind, [number, number, number]> = {
+  barrier: [0.98, 0.34, 1.05],
+  table: [0.92, 0.8, 0.84],
+  planter: [0.53, 0.53, 1.3],
+  lamp: [0.26, 0.26, 5.0],
+  bench: [0.88, 0.26, 0.57],
+  bike: [0.37, 0.87, 1.32],
+};
+
 type Face = 'north' | 'south' | 'east' | 'west';
 
 const LAMP_VERTEX = /* glsl */ `
@@ -356,6 +504,9 @@ export class OpenMapBuilder {
   private readonly wireMaterial: THREE.LineBasicMaterial;
   private readonly bulbGeometry = new THREE.SphereGeometry(0.16, 10, 8);
   private readonly supplyBeaconMaterial: THREE.MeshBasicMaterial;
+  private uthGroup: THREE.Group | null = null;
+  private readonly uthTextures = new Set<THREE.Texture>();
+  private readonly uthLights: THREE.PointLight[] = [];
   private disposed = false;
 
   constructor(engine: Engine) {
@@ -380,6 +531,7 @@ export class OpenMapBuilder {
     this.buildBoundary();
     this.finalizeInstances();
     this.populateSpawnData();
+    void this.buildUthCampus();
   }
 
   private createMaterials(): MapMaterials {
@@ -3007,15 +3159,26 @@ export class OpenMapBuilder {
     for (let i = 0; i < 30; i++) {
       const angle = (i / 30) * Math.PI * 2 + rng(i) * 0.16;
       const radius = 102 + rng(i + 40) * 26;
-      const x = Math.cos(angle) * radius;
+      const x0 = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
       const width = 9 + rng(i + 80) * 15;
       const depth = 9 + rng(i + 120) * 16;
       const height = 9 + rng(i + 160) * 34;
+      const rotY = rng(i + 200) * 0.6;
+      // Keep the procedural skyline clear of the hand-built UTH campus
+      // (world x 33.4..86.6, z -84..-28) so no silhouette block pierces it.
+      const absC = Math.abs(Math.cos(rotY));
+      const absS = Math.abs(Math.sin(rotY));
+      const hx = 0.5 * (width * absC + depth * absS);
+      const hz = 0.5 * (width * absS + depth * absC);
+      let x = x0;
+      if (x + hx > 32.5 && x - hx < 87.5 && z + hz > -85.0 && z - hz < -27.0) {
+        x = 87.5 + hx + 0.6;
+      }
       const building = new THREE.Mesh(this.unitBox, silhouetteMaterial);
       building.scale.set(width, height, depth);
       building.position.set(x, height / 2, z);
-      building.rotation.y = rng(i + 200) * 0.6;
+      building.rotation.y = rotY;
       this.root.add(building);
       if (rng(i + 240) > 0.45) {
         const rows = Math.max(1, Math.floor(height / 5));
@@ -3114,7 +3277,7 @@ export class OpenMapBuilder {
   private populateSpawnData(): void {
     this.spawnPoints.outer.push(
       new THREE.Vector3(-84, 0, -84),
-      new THREE.Vector3(84, 0, -84),
+      new THREE.Vector3(84, 0, -88),
       new THREE.Vector3(-84, 0, 84),
       new THREE.Vector3(84, 0, 84),
       new THREE.Vector3(0, 0, -86),
@@ -3123,9 +3286,11 @@ export class OpenMapBuilder {
     );
     this.patrolRoutes.outer.push(
       new THREE.Vector3(-84, 0, -84),
-      new THREE.Vector3(84, 0, -84),
-      new THREE.Vector3(84, 0, 84),
       new THREE.Vector3(-84, 0, 84),
+      new THREE.Vector3(84, 0, 84),
+      new THREE.Vector3(88, 0, 84),
+      new THREE.Vector3(88, 0, -88),
+      new THREE.Vector3(-84, 0, -88),
       new THREE.Vector3(-84, 0, -84),
     );
   }
@@ -3608,6 +3773,384 @@ export class OpenMapBuilder {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // UTH campus (02 Vo Oanh) — GLB landmark + instanced props, lights, colliders
+  // ---------------------------------------------------------------------------
+
+  private async buildUthCampus(): Promise<void> {
+    if (this.disposed) return;
+    const loader = new GLTFLoader();
+    let gltf: GLTF | null = null;
+    try {
+      const [loaded, response] = await Promise.all([
+        loader.loadAsync('./models/env/uth_campus_detail.glb'),
+        fetch('./models/env/uth_campus_meta.json'),
+      ]);
+      gltf = loaded;
+      if (!response.ok) throw new Error(`meta HTTP ${response.status}`);
+      const meta = (await response.json()) as UthMeta;
+      if (this.disposed) {
+        this.disposeUthGltf(gltf.scene);
+        return;
+      }
+
+      const group = new THREE.Group();
+      group.name = 'UTH_Campus_02_Vo_Oanh';
+      group.position.set(meta.origin[0], meta.origin[1], meta.origin[2]);
+      const scene = gltf.scene;
+      scene.updateMatrixWorld(true);
+      const aniso = Math.min(8, this.engine.renderer.capabilities.getMaxAnisotropy());
+      let atlasB: THREE.MeshStandardMaterial | null = null;
+
+      scene.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        const material = mesh.material as THREE.MeshStandardMaterial;
+        switch (material.name) {
+          case 'UTH_AtlasA':
+            material.emissiveIntensity = 1.4;
+            material.envMapIntensity = 0.72;
+            break;
+          case 'UTH_AtlasB':
+            material.emissiveIntensity = 1.4;
+            material.envMapIntensity = 0.72;
+            atlasB = material;
+            break;
+          case 'UTH_RoofA': {
+            const roof = material as THREE.MeshPhysicalMaterial;
+            roof.clearcoat = 0.9;
+            roof.clearcoatRoughness = 0.1;
+            roof.envMapIntensity = 1.15;
+            break;
+          }
+          case 'UTH_PoolWater': {
+            const water = material as THREE.MeshPhysicalMaterial;
+            water.roughness = 0.05;
+            water.metalness = 0.25;
+            water.clearcoat = 1;
+            water.clearcoatRoughness = 0.04;
+            water.envMapIntensity = 1.6;
+            water.transparent = true;
+            water.depthWrite = false;
+            water.needsUpdate = true;
+            mesh.castShadow = false;
+            mesh.receiveShadow = false;
+            mesh.renderOrder = 1;
+            break;
+          }
+          case 'UTH_Glass':
+            material.transparent = true;
+            material.depthWrite = false;
+            material.envMapIntensity = 1.2;
+            mesh.castShadow = false;
+            break;
+          default:
+            break;
+        }
+        material.needsUpdate = true;
+        this.collectUthTextures(material, aniso);
+      });
+
+      group.add(scene);
+      this.uthGroup = group;
+      this.root.add(group);
+
+      if (atlasB) this.createUthProps(group, meta, atlasB);
+      for (const def of meta.lights.slice(0, 4)) {
+        const light = new THREE.PointLight(new THREE.Color(def.color), def.intensity, def.distance, 2);
+        light.name = `UTH_Light_${def.kind}`;
+        light.position.set(def.pos[0], def.pos[1], def.pos[2]);
+        group.add(light);
+        this.uthLights.push(light);
+      }
+      this.registerUthCampus(meta);
+    } catch (error) {
+      if (gltf && this.uthGroup === null) this.disposeUthGltf(gltf.scene);
+      if (!this.disposed) console.warn('[OpenMapBuilder] Unable to load UTH campus asset:', error);
+    }
+  }
+
+  private collectUthTextures(material: THREE.MeshStandardMaterial, aniso: number): void {
+    const physical = material as THREE.MeshPhysicalMaterial;
+    const maps: Array<THREE.Texture | null | undefined> = [
+      material.map,
+      material.normalMap,
+      material.roughnessMap,
+      material.metalnessMap,
+      material.emissiveMap,
+      material.aoMap,
+      physical.clearcoatMap,
+      physical.clearcoatRoughnessMap,
+      physical.clearcoatNormalMap,
+    ];
+    for (const map of maps) {
+      if (!map || this.uthTextures.has(map)) continue;
+      this.uthTextures.add(map);
+      if (map.anisotropy !== aniso) {
+        map.anisotropy = aniso;
+        map.needsUpdate = true;
+      }
+    }
+  }
+
+  private disposeUthGltf(root: THREE.Object3D): void {
+    const textures = new Set<THREE.Texture>();
+    root.traverse((object) => {
+      const holder = object as THREE.Mesh;
+      if (holder.geometry) holder.geometry.dispose();
+      const materials = Array.isArray(holder.material) ? holder.material : holder.material ? [holder.material] : [];
+      for (const material of materials) {
+        const std = material as THREE.MeshStandardMaterial;
+        for (const map of [std.map, std.normalMap, std.roughnessMap, std.metalnessMap, std.emissiveMap, std.aoMap]) {
+          if (map) textures.add(map);
+        }
+        material.dispose();
+      }
+    });
+    for (const texture of textures) texture.dispose();
+  }
+
+  private createUthProps(group: THREE.Group, meta: UthMeta, material: THREE.MeshStandardMaterial): void {
+    const palette = meta.palette_b as Record<string, UthRect>;
+    const geometries = buildUthPropGeometries(palette);
+    const kinds: UthPropKind[] = ['barrier', 'table', 'planter', 'lamp', 'bench', 'bike'];
+    for (const kind of kinds) {
+      const placements = UTH_PROPS[kind];
+      const half = UTH_PROP_HALF[kind];
+      const mesh = new THREE.InstancedMesh(geometries[kind], material, placements.length);
+      mesh.name = `UTH_Props_${kind}`;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      placements.forEach((p, index) => {
+        const scale = p.scale ?? 1;
+        const rot = p.rot ?? 0;
+        mesh.setMatrixAt(index, this.matrixAt(p.x, UTH_PROP_Y, p.z, rot, scale, scale, scale));
+        // Yaw-aware AABB collider matching the prop's rotated footprint.
+        const c = Math.abs(Math.cos(rot));
+        const s = Math.abs(Math.sin(rot));
+        const hx = (half[0] * c + half[1] * s) * scale;
+        const hz = (half[0] * s + half[1] * c) * scale;
+        const wx = meta.origin[0] + p.x;
+        const wz = meta.origin[2] + p.z;
+        const y0 = meta.origin[1];
+        this.addCollider(wx - hx, wz - hz, wx + hx, wz + hz, y0, y0 + half[2] * scale, `uth-${kind}`);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      group.add(mesh);
+    }
+  }
+
+  /** Colliders, walkable steps, minimap footprints/roads and ambient covers for UTH. */
+  private registerUthCampus(meta: UthMeta): void {
+    const ox = meta.origin[0];
+    const oy = meta.origin[1];
+    const oz = meta.origin[2];
+
+    const box = (x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, tag: string): void => {
+      this.addCollider(ox + Math.min(x0, x1), oz + Math.min(z0, z1), ox + Math.max(x0, x1), oz + Math.max(z0, z1), oy + y0, oy + y1, tag);
+    };
+    const platform = (x0: number, z0: number, x1: number, z1: number, y: number): void => {
+      this.addPlatform(ox + Math.min(x0, x1), oz + Math.min(z0, z1), ox + Math.max(x0, x1), oz + Math.max(z0, z1), oy + y);
+    };
+    const footprint = (x0: number, z0: number, x1: number, z1: number, kind: BuildingFootprint['kind'] = 'building'): void => {
+      this.addBuildingFootprint(ox + x0, oz + z0, ox + x1, oz + z1, kind);
+    };
+    const road = (x0: number, z0: number, x1: number, z1: number): void => {
+      this.addRoad(ox + x0, oz + z0, ox + x1, oz + z1);
+    };
+
+    // ------------------------------------------------------------ perimeter wall + gates
+    // Front wall segments (gaps at Gates 1, 2 and 3; pillars handled below).
+    box(-26.4, 0.0, -19.69, 0.4, 0, 3.2, 'uth-wall');
+    box(-16.09, 0.0, -3.825, 0.4, 0, 3.2, 'uth-wall');
+    box(3.825, 0.0, 15.29, 0.4, 0, 3.2, 'uth-wall');
+    box(19.51, 0.0, 26.4, 0.4, 0, 3.2, 'uth-wall');
+    for (const gx of [-20.0, -16.4, 15.6, 19.2]) box(gx - 0.34, -0.09, gx + 0.34, 0.59, 0, 3.6, 'uth-gate-pillar');
+    for (const gx of [-4.25, 4.25]) box(gx - 0.43, -0.13, gx + 0.43, 0.73, 0, 4.9, 'uth-gate-pillar');
+    // Gate 2 bollards
+    for (const gx of [-3.45, 3.45]) {
+      for (const gz of [1.5, 3.1]) box(gx - 0.14, gz - 0.14, gx + 0.14, gz + 0.14, 0, 0.9, 'uth-bollard');
+    }
+    // West / east boundary walls
+    box(-26.0, 0.35, -25.62, 16.5, 0, 2.4, 'uth-wall');
+    box(-26.0, 43.5, -25.62, 56.0, 0, 2.4, 'uth-wall');
+    box(25.62, 0.35, 26.0, 16.5, 0, 2.4, 'uth-wall');
+    box(25.62, 43.5, 26.0, 56.0, 0, 2.4, 'uth-wall');
+    // Back wall + Gate 4 pillars (clear opening x -9.59..-7.21)
+    box(-26.4, 55.65, -9.9, 56.05, 0, 2.8, 'uth-wall');
+    box(-6.9, 55.65, 26.4, 56.05, 0, 2.8, 'uth-wall');
+    for (const gx of [-9.9, -6.9]) box(gx - 0.31, 55.51, gx + 0.31, 56.13, 0, 3.5, 'uth-gate-pillar');
+
+    // ------------------------------------------------------------ front yard
+    box(21.18, 10.98, 22.02, 11.82, 0, 3.0, 'uth-flagpole');
+    box(-6.9, 1.15, -5.0, 2.85, 0, 3.0, 'uth-booth');
+    // Motorbike shelter posts (roof is overhead, only the posts block)
+    for (const px of [-24.85, -21.4, -17.6, -14.15]) {
+      box(px - 0.18, 1.29, px + 0.18, 1.75, 0, 3.0, 'uth-shelter-post');
+      box(px - 0.18, 7.57, px + 0.18, 8.03, 0, 2.7, 'uth-shelter-post');
+    }
+    box(-14.4, 8.92, -14.2, 9.16, 0, 2.4, 'uth-sign-post');
+    // Nha 4
+    box(19.5, 1.5, 25.5, 10.5, 0, 7.65, 'uth-nha4');
+    // Stone kerb planters flanking the two lane mouths
+    for (const sx of [-1, 1]) box(sx * 8.35 - 0.25, 12.6, sx * 8.35 + 0.25, 13.1, 0, 0.55, 'uth-planter');
+    // Trash bins
+    const bins: Array<[number, number]> = [
+      [4.55, 12.3],
+      [-5.2, 12.2],
+      [14.35, 25.0],
+      [-11.7, 41.6],
+      [12.2, 44.2],
+    ];
+    for (const [bx, bz] of bins) box(bx - 0.3, bz - 0.3, bx + 0.3, bz + 0.3, 0, 0.95, 'uth-bin');
+
+    // ------------------------------------------------------------ Hall A (Sanh A)
+    box(-8.2, 13.95, -8.08, 17.42, 0, 8.2, 'uth-hall-a');
+    box(8.08, 13.95, 8.2, 17.42, 0, 8.2, 'uth-hall-a');
+    box(-8.2, 17.4, 8.2, 24.05, 0, 10.1, 'uth-hall-a');
+    for (const cx of [-4.5, -1.5, 1.5, 4.5]) box(cx - 0.46, 14.74, cx + 0.46, 15.66, 0, 6.9, 'uth-column');
+    // Podium steps + rear door step become walkable platforms.
+    platform(-5.9, 12.55, 5.9, 13.05, 0.18);
+    platform(-5.9, 13.05, 5.9, 13.55, 0.36);
+    platform(-5.9, 13.55, 5.9, 17.42, 0.54);
+    platform(-1.9, 24.0, 1.9, 24.95, 0.33);
+    for (const sx of [-1, 1]) {
+      const xa = Math.min(sx * 5.9, sx * 6.28);
+      const xb = Math.max(sx * 5.9, sx * 6.28);
+      box(xa, 12.55, xb, 13.05, 0, 0.32, 'uth-step-cheek');
+      box(xa, 13.05, xb, 13.55, 0, 0.48, 'uth-step-cheek');
+      box(xa, 13.55, xb, 17.42, 0, 0.72, 'uth-step-cheek');
+      platform(xa, 12.55, xb, 13.05, 0.26);
+      platform(xa, 13.05, xb, 13.55, 0.42);
+      platform(xa, 13.55, xb, 17.42, 0.66);
+    }
+
+    // ------------------------------------------------------------ Khu B / Khu C
+    box(-26.0, 16.5, -15.0, 43.5, 0, 14.4, 'uth-khu-bc');
+    box(15.0, 16.5, 26.0, 43.5, 0, 14.4, 'uth-khu-bc');
+    for (let k = 0; k <= 8; k++) {
+      const zc = 16.5 + k * 3.375;
+      box(-12.5, zc - 0.3, -12.08, zc + 0.3, 0, 14.4, 'uth-pier');
+      box(12.08, zc - 0.3, 12.5, zc + 0.3, 0, 14.4, 'uth-pier');
+    }
+
+    // ------------------------------------------------------------ Khu F + outdoor stair
+    box(-25.5, 46.0, -14.0, 55.8, 0, 22.0, 'uth-khu-f');
+    // Switchback stair (east face): 11 flights of 1.76 m between landings A and B.
+    const stairRise = 1.76;
+    const landingA: [number, number] = [46.28, 47.25];
+    const landingB: [number, number] = [49.55, 50.52];
+    this.addRamp(ox - 14.0, oz + 45.4, ox - 12.4, oz + 46.3, oy + 0.06, oy + 0.3, 'z');
+    for (let k = 1; k <= 11; k++) {
+      const [z0, z1] = k % 2 === 0 ? landingA : landingB;
+      platform(-14.0, z0, -12.4, z1, k * stairRise);
+    }
+    for (let k = 0; k <= 10; k++) {
+      const y0 = k * stairRise;
+      const y1 = (k + 1) * stairRise;
+      if (k % 2 === 0) this.addRamp(ox - 14.0, oz + 47.25, ox - 12.4, oz + 49.55, oy + y0, oy + y1, 'z');
+      else this.addRamp(ox - 14.0, oz + 47.25, ox - 12.4, oz + 49.55, oy + y1, oy + y0, 'z');
+    }
+
+    // ------------------------------------------------------------ Hall D (Sanh D) + canteen
+    // Upper storeys / tower (elevated: the canteen and Gate 4 passage stay open).
+    box(-10.5, 43.5, -5.4, 51.5, 4.6, 15.8, 'uth-hall-d');
+    box(5.4, 43.5, 10.5, 51.5, 4.6, 15.8, 'uth-hall-d');
+    box(-5.4, 43.5, 5.4, 50.5, 4.6, 24.6, 'uth-hall-d');
+    box(-6.0, 42.9, 6.0, 51.1, 24.6, 26.5, 'uth-hall-d');
+    // Solid ground-floor right core (basement / service)
+    box(7.6, 43.5, 10.5, 51.5, 0, 15.8, 'uth-hall-d');
+    // Gate 4 passage: west wall + partition x=-6.9 with doorway (z 46.2..48.4, h 2.4)
+    box(-10.55, 43.5, -9.86, 56.0, 0, 4.3, 'uth-wall');
+    box(-7.02, 43.5, -6.78, 46.2, 0, 4.3, 'uth-wall');
+    box(-7.02, 48.4, -6.78, 56.0, 0, 4.3, 'uth-wall');
+    box(-7.02, 46.2, -6.78, 48.4, 2.4, 4.3, 'uth-wall');
+    // Canteen service counters along the partition
+    box(-6.88, 44.15, -6.02, 46.02, 0, 1.1, 'uth-counter');
+    box(-6.88, 48.58, -6.02, 50.9, 0, 1.1, 'uth-counter');
+    // Canteen / tower ground columns
+    const canteenColumns: Array<[number, number]> = [
+      [-6.5, 43.88],
+      [-3.1, 43.88],
+      [0.3, 43.88],
+      [3.3, 43.88],
+      [-6.5, 51.2],
+      [3.3, 51.2],
+      [-3.1, 47.6],
+      [0.3, 47.6],
+    ];
+    for (const [cx, cz] of canteenColumns) box(cx - 0.23, cz - 0.23, cx + 0.23, cz + 0.23, 0, 4.6, 'uth-column');
+    // Vaulted canopy columns on the pool terrace
+    box(-6.89, 54.2, -6.55, 54.54, 0, 4.2, 'uth-column');
+    box(3.55, 54.2, 3.89, 54.54, 0, 4.2, 'uth-column');
+    // Divider + cross wall enclosing the kitchen bay
+    box(3.54, 43.5, 3.66, 46.8, 0, 4.6, 'uth-hall-d');
+    box(3.54, 46.6, 7.6, 46.8, 0, 4.6, 'uth-hall-d');
+    box(4.3, 50.4, 7.15, 51.3, 0, 1.65, 'uth-counter');
+    // Basement ramp alcove: front wall + iron fence + side fence
+    box(3.6, 43.42, 7.6, 43.66, 0, 2.1, 'uth-ramp-fence');
+    box(3.87, 43.6, 4.03, 46.62, 0, 2.1, 'uth-ramp-fence');
+
+    // ------------------------------------------------------------ central yard
+    // Medical tents: canvas side walls + back wall + centre poles; front open.
+    for (const cx of [-9.9, -5.6]) {
+      box(cx - 1.96, 25.9, cx - 1.84, 31.52, 0, 2.15, 'uth-tent');
+      box(cx + 1.84, 25.9, cx + 1.96, 31.52, 0, 2.15, 'uth-tent');
+      box(cx - 1.96, 31.42, cx + 1.96, 31.54, 0, 2.15, 'uth-tent');
+      box(cx - 0.05, 25.85, cx + 0.05, 25.95, 0, 3.2, 'uth-tent');
+    }
+    // Equipment container, crates, canopy posts
+    box(-9.9, 34.2, -5.3, 36.8, 0, 2.9, 'uth-container');
+    box(-9.68, 33.56, -8.92, 34.2, 0, 1.2, 'uth-container');
+    box(-9.6, 33.34, -9.5, 33.44, 0, 2.9, 'uth-container');
+    box(-5.7, 33.34, -5.6, 33.44, 0, 2.9, 'uth-container');
+    // Generator + fuel tank
+    box(-4.12, 36.1, -2.28, 37.1, 0, 1.55, 'uth-generator');
+    box(-2.4, 36.73, -1.96, 37.17, 0, 0.65, 'uth-generator');
+    // Swimming pool basin, outdoor shower, safety sign post
+    box(13.6, 45.2, 24.2, 52.8, 0, 1.15, 'uth-pool');
+    box(24.9, 44.15, 25.3, 44.55, 0, 2.3, 'uth-shower');
+    box(12.04, 44.69, 12.22, 44.87, 0, 1.85, 'uth-sign-post');
+
+    // ------------------------------------------------------------ minimap footprints + roads
+    footprint(-26.0, 16.5, -15.0, 43.5); // Khu B
+    footprint(15.0, 16.5, 26.0, 43.5); // Khu C
+    footprint(-8.8, 13.9, 8.8, 24.05); // Hall A
+    footprint(-10.5, 43.5, -5.4, 51.6); // Hall D left wing
+    footprint(-5.4, 43.5, 5.4, 50.6); // Hall D tower
+    footprint(5.4, 43.5, 10.5, 51.6); // Hall D right wing
+    footprint(-25.5, 46.0, -14.0, 55.8); // Khu F
+    footprint(-14.0, 45.4, -12.4, 50.6, 'cover'); // Khu F external stair
+    footprint(19.5, 1.5, 25.5, 10.5); // Nha 4
+    footprint(-25.05, 1.15, -13.95, 8.25, 'cover'); // bike shelter
+    footprint(-6.9, 1.15, -5.0, 2.85, 'cover'); // guard booth
+    footprint(-11.8, 25.9, -8.0, 31.5, 'stall'); // tent 1
+    footprint(-7.5, 25.9, -3.7, 31.5, 'stall'); // tent 2
+    footprint(-9.9, 34.2, -5.3, 36.8, 'cover'); // equipment container
+    footprint(-4.4, 35.8, -2.0, 37.4, 'cover'); // generator pad
+    footprint(13.6, 45.2, 24.2, 52.8, 'cover'); // swimming pool
+
+    road(-12.5, 0.35, -8.2, 43.5); // west vehicle lane
+    road(8.2, 0.35, 12.5, 43.5); // east vehicle lane
+    road(-12.5, 24.0, 12.5, 43.5); // central school yard
+    road(-3.8, 0.35, 3.8, 12.55); // Gate 2 axis to Hall A porch
+    road(-9.9, 43.5, -6.9, 56.0); // Gate 4 passage
+
+    // Ambient cover zones for AI / tactical overlays.
+    this.addCover(ox - 26.0, oz + 16.5, ox - 15.0, oz + 43.5);
+    this.addCover(ox + 15.0, oz + 16.5, ox + 26.0, oz + 43.5);
+    this.addCover(ox - 8.8, oz + 13.9, ox + 8.8, oz + 24.05);
+    this.addCover(ox - 10.5, oz + 43.5, ox + 10.5, oz + 51.6);
+    this.addCover(ox - 25.5, oz + 46.0, ox - 14.0, oz + 55.8);
+    this.addCover(ox + 19.5, oz + 1.5, ox + 25.5, oz + 10.5);
+    this.addCover(ox - 11.8, oz + 25.9, ox - 3.7, oz + 31.5);
+    this.addCover(ox - 9.9, oz + 34.2, ox - 5.3, oz + 36.8);
+    this.addCover(ox - 4.4, oz + 35.8, ox - 2.0, oz + 37.4);
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -3619,6 +4162,7 @@ export class OpenMapBuilder {
         geometry?: THREE.BufferGeometry;
         material?: THREE.Material | THREE.Material[];
       };
+      if ((object as THREE.InstancedMesh).isInstancedMesh) (object as THREE.InstancedMesh).dispose();
       if (holder.geometry) geometries.add(holder.geometry);
       if (holder.material) {
         if (Array.isArray(holder.material)) {
@@ -3630,6 +4174,14 @@ export class OpenMapBuilder {
     });
     for (const geometry of geometries) geometry.dispose();
     for (const material of materials) material.dispose();
+    for (const texture of this.uthTextures) texture.dispose();
+    this.uthTextures.clear();
+    for (const light of this.uthLights) {
+      if (light.parent) light.parent.remove(light);
+      light.dispose();
+    }
+    this.uthLights.length = 0;
+    this.uthGroup = null;
     for (const geometry of this.ownedGeometries) geometry.dispose();
     this.signFrameMaterial.dispose();
     this.wireMaterial.dispose();
