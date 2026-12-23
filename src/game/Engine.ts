@@ -104,7 +104,7 @@ export class Engine {
   readonly sky: THREE.Mesh;
   private readonly skyMaterial: THREE.ShaderMaterial;
   private readonly lightningLight: THREE.DirectionalLight;
-  private readonly baseFog = new THREE.Color(0x070d16);
+  private readonly baseFog = new THREE.Color(0x060d18);
   private readonly flashFog = new THREE.Color(0x9db7d6);
   private readonly envTarget: THREE.WebGLRenderTarget;
   private settings: SettingsData;
@@ -112,6 +112,8 @@ export class Engine {
   private width = 1;
   private height = 1;
   private lightning = 0;
+  private baseExposure = 1.14;
+  private baseFogDensity = 0.014;
   private disposed = false;
   private readonly shadowBack = SUN_OFFSET.clone().normalize();
   private readonly shadowRight = new THREE.Vector3();
@@ -126,9 +128,9 @@ export class Engine {
       stencil: false,
       alpha: false,
     });
-    this.renderer.setClearColor(0x05080d, 1);
+    this.renderer.setClearColor(0x060d18, 1);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = this.baseExposure;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -137,7 +139,7 @@ export class Engine {
     this.renderer.domElement.className = 'game-canvas';
 
     this.scene = new THREE.Scene();
-    this.fog = new THREE.FogExp2(0x070d16, 0.024);
+    this.fog = new THREE.FogExp2(0x060d18, this.baseFogDensity);
     this.scene.fog = this.fog;
 
     this.camera = new THREE.PerspectiveCamera(settings.fov, 1, 0.05, 420);
@@ -192,7 +194,7 @@ export class Engine {
 
     this.envTarget = this.buildEnvironment();
     this.scene.environment = this.envTarget.texture;
-    this.scene.environmentIntensity = 0.8;
+    this.scene.environmentIntensity = 0.9;
 
     this.resize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.applySettings(settings);
@@ -200,56 +202,100 @@ export class Engine {
 
   private buildEnvironment(): THREE.WebGLRenderTarget {
     const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x060d18);
+
     const envMaterial = this.skyMaterial.clone();
     envMaterial.uniforms = {
       uTime: { value: 0.5 },
-      uLightning: { value: 0.25 },
+      uLightning: { value: 0.18 },
     };
     const sky = new THREE.Mesh(new THREE.SphereGeometry(240, 48, 28), envMaterial);
     envScene.add(sky);
 
     const ground = new THREE.Mesh(
       new THREE.CircleGeometry(240, 48),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(0x05070a) }),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0x060d18) }),
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -2;
     envScene.add(ground);
 
+    // Wide sodium-amber (#ffaa44) and crimson-neon (#d93829) light bands simulate Saigon streetlamps
+    // and signage so wet asphalt, glass, and gunmetal show cinematic reflections even without SSR.
+    const sodiumBandMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xffaa44).multiplyScalar(2.8),
+      side: THREE.DoubleSide,
+    });
+    const neonBandMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xd93829).multiplyScalar(2.4),
+      side: THREE.DoubleSide,
+    });
+    const coolBandMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0x2d6d9e).multiplyScalar(1.6),
+      side: THREE.DoubleSide,
+    });
+    const bandGeo = new THREE.PlaneGeometry(1, 1);
+
+    // Horizon reflection strips along opposite corridors.
+    for (let i = 0; i < 6; i++) {
+      const angle = (i / 6) * Math.PI * 2;
+      const mat = i % 3 === 0 ? sodiumBandMat : i % 3 === 1 ? neonBandMat : coolBandMat;
+      const strip = new THREE.Mesh(bandGeo, mat);
+      const radius = 118;
+      strip.scale.set(i % 3 === 0 ? 44 : 28, i % 3 === 0 ? 4.5 : 3.2, 1);
+      strip.position.set(Math.cos(angle) * radius, 7 + (i % 3) * 4.5, Math.sin(angle) * radius);
+      strip.lookAt(0, strip.position.y, 0);
+      envScene.add(strip);
+    }
+
+    // Overhead diffuse sodium streetlamp rows for long vertical road streaks.
+    for (let i = 0; i < 4; i++) {
+      const angle = (i / 4) * Math.PI * 2 + Math.PI * 0.12;
+      const overhead = new THREE.Mesh(bandGeo, i % 2 === 0 ? sodiumBandMat : coolBandMat);
+      overhead.scale.set(32, 3.6, 1);
+      overhead.position.set(Math.cos(angle) * 58, 34, Math.sin(angle) * 58);
+      overhead.lookAt(0, 0, 0);
+      envScene.add(overhead);
+    }
+
+    // Scattered storefront panels (warm amber, red neon, cyan-teal accents).
     const cityColors = [
-      new THREE.Color(3.4, 1.5, 0.45),
-      new THREE.Color(0.4, 1.35, 2.1),
-      new THREE.Color(2.1, 0.3, 0.35),
-      new THREE.Color(2.6, 1.8, 0.7),
+      new THREE.Color(0xffaa44).multiplyScalar(3.2),
+      new THREE.Color(0xd93829).multiplyScalar(2.6),
+      new THREE.Color(0x3a92c4).multiplyScalar(1.9),
+      new THREE.Color(0xffc97a).multiplyScalar(2.5),
     ];
-    for (let i = 0; i < 22; i++) {
-      const angle = (i / 22) * Math.PI * 2 + Math.sin(i * 12.7) * 0.08;
-      const radius = 125 + (i % 4) * 7;
-      const width = 3 + (i % 5) * 1.7;
-      const height = 1.5 + (i % 3) * 1.4;
+    for (let i = 0; i < 20; i++) {
+      const angle = (i / 20) * Math.PI * 2 + Math.sin(i * 12.7) * 0.08;
+      const radius = 128 + (i % 4) * 7;
+      const width = 4 + (i % 5) * 2.1;
+      const height = 1.6 + (i % 3) * 1.4;
       const panel = new THREE.Mesh(
-        new THREE.PlaneGeometry(width, height),
+        bandGeo,
         new THREE.MeshBasicMaterial({ color: cityColors[i % cityColors.length], side: THREE.DoubleSide }),
       );
-      panel.position.set(Math.cos(angle) * radius, 3 + (i % 5) * 3.6, Math.sin(angle) * radius);
+      panel.scale.set(width, height, 1);
+      panel.position.set(Math.cos(angle) * radius, 3 + (i % 5) * 3.8, Math.sin(angle) * radius);
       panel.lookAt(0, panel.position.y, 0);
       envScene.add(panel);
     }
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     pmrem.compileCubemapShader();
-    const target = pmrem.fromScene(envScene, 0.035, 0.1, 500);
+    const target = pmrem.fromScene(envScene, 0.03, 0.1, 500);
     pmrem.dispose();
 
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
     envScene.traverse((object) => {
       if (object instanceof THREE.Mesh) {
-        object.geometry.dispose();
-        const materials = Array.isArray(object.material) ? object.material : [object.material];
-        for (const material of materials) material.dispose();
+        geometries.add(object.geometry);
+        const mats = Array.isArray(object.material) ? object.material : [object.material];
+        for (const material of mats) materials.add(material);
       }
     });
-    sky.geometry.dispose();
-    envMaterial.dispose();
+    for (const geometry of geometries) geometry.dispose();
+    for (const material of materials) material.dispose();
     return target;
   }
 
@@ -270,7 +316,27 @@ export class Engine {
       }
     }
     this.sun.shadow.needsUpdate = true;
-    this.renderer.toneMappingExposure = settings.quality === 'performance' ? 1.05 : 1.15;
+
+    const quality = settings.quality;
+    if (quality === 'performance') {
+      this.baseExposure = 1.06;
+      this.baseFogDensity = 0.011;
+      this.scene.environmentIntensity = 0.78;
+    } else if (quality === 'medium') {
+      this.baseExposure = 1.1;
+      this.baseFogDensity = 0.0125;
+      this.scene.environmentIntensity = 0.85;
+    } else if (quality === 'ultra') {
+      this.baseExposure = 1.16;
+      this.baseFogDensity = 0.015;
+      this.scene.environmentIntensity = 0.96;
+    } else {
+      this.baseExposure = 1.14;
+      this.baseFogDensity = 0.014;
+      this.scene.environmentIntensity = 0.9;
+    }
+    this.renderer.toneMappingExposure = this.baseExposure;
+    this.fog.density = this.baseFogDensity;
   }
 
   private computePixelRatio(scale: number): number {
@@ -346,7 +412,7 @@ export class Engine {
     this.sky.position.y = Math.max(0, this.camera.position.y - 10);
 
     this.fog.color.copy(this.baseFog).lerp(this.flashFog, flash * 0.68);
-    this.fog.density = 0.024 - flash * 0.004;
+    this.fog.density = Math.max(0.008, this.baseFogDensity - flash * 0.0025);
 
     this.sun.intensity = 1.15 + flash * 4.6;
     this.hemi.intensity = 0.55 + flash * 1.4;
@@ -354,7 +420,7 @@ export class Engine {
     this.lightningLight.intensity = flash * 7.5;
 
     if (this.settings.quality !== 'performance') {
-      this.renderer.toneMappingExposure = 1.15 + flash * 0.12;
+      this.renderer.toneMappingExposure = Math.min(1.24, this.baseExposure + flash * 0.08);
     }
   }
 

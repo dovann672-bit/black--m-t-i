@@ -246,11 +246,12 @@ export class TextureFactory {
       const [roughCanvas, rctx] = makeCanvas(size, size);
       const [maskCanvas, mctx] = makeCanvas(size, size);
 
-      actx.fillStyle = '#1a1c1f';
+      actx.fillStyle = '#181c22';
       actx.fillRect(0, 0, size, size);
       hctx.fillStyle = '#808080';
       hctx.fillRect(0, 0, size, size);
-      rctx.fillStyle = '#b8b8b8';
+      // Damp asphalt base roughness (~0.45); puddles override down to ~0.06.
+      rctx.fillStyle = '#737373';
       rctx.fillRect(0, 0, size, size);
 
       for (let i = 0; i < 5200; i++) {
@@ -298,6 +299,14 @@ export class TextureFactory {
         gradient.addColorStop(1, 'rgba(5,7,9,0)');
         actx.fillStyle = gradient;
         actx.fillRect(x - r, y - r, r * 2, r * 2);
+
+        // Matching damp sheen patches varying asphalt roughness smoothly across ~0.35-0.55.
+        const rGrad = rctx.createRadialGradient(x, y, 0, x, y, r);
+        const shade = rng.int(90, 140);
+        rGrad.addColorStop(0, `rgba(${shade},${shade},${shade},0.55)`);
+        rGrad.addColorStop(1, `rgba(${shade},${shade},${shade},0)`);
+        rctx.fillStyle = rGrad;
+        rctx.fillRect(x - r, y - r, r * 2, r * 2);
       }
 
       drawPuddleMask(mctx, size, 0x9a21);

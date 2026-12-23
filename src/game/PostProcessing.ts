@@ -23,6 +23,7 @@ const UE5CinematicShader = {
     uFlash: { value: 0 },
     uGrain: { value: 1 },
     uVignette: { value: 1 },
+    uGrade: { value: 1 },
     uDoF: { value: 0 },
     uSprint: { value: 0 },
     uFocus: { value: new THREE.Vector2(0.5, 0.5) },
@@ -46,6 +47,7 @@ const UE5CinematicShader = {
     uniform float uFlash;
     uniform float uGrain;
     uniform float uVignette;
+    uniform float uGrade;
     uniform float uDoF;
     uniform float uSprint;
     uniform vec2 uFocus;
@@ -149,18 +151,18 @@ const UE5CinematicShader = {
         }
       }
 
-      // UE5 cinematic grade: cold midnight-teal shadows + warm amber highlights (subtle split-toning).
+      // UE5 Rainy Night Saigon grade: cool night-blue shadows (#060d18) + warm sodium highlights (#ffaa44).
       // ACES Filmic tone mapping + exposure are applied afterwards by OutputPass.
       float gradedLuma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-      vec3 coldTint = vec3(0.024, 0.051, 0.09);
+      vec3 coldTint = vec3(0.018, 0.042, 0.088);
       vec3 hotTint = vec3(1.0, 0.667, 0.267);
-      float shadowW = 1.0 - smoothstep(0.0, 0.26, gradedLuma);
-      float highlightW = smoothstep(0.55, 1.4, gradedLuma);
-      color = mix(color, color * 0.72 + coldTint * 0.42, shadowW * 0.55);
-      color = mix(color, color + hotTint * 0.13, highlightW * 0.6);
+      float shadowW = 1.0 - smoothstep(0.0, 0.24, gradedLuma);
+      float highlightW = smoothstep(0.58, 1.45, gradedLuma);
+      color = mix(color, color * 0.76 + coldTint * 0.42, shadowW * 0.48 * uGrade);
+      color = mix(color, color + hotTint * 0.11, highlightW * 0.42 * uGrade);
 
-      float vig = smoothstep(1.0, 0.32, length(c));
-      color *= mix(1.0, mix(0.58, 1.0, vig), uVignette) * mix(1.0, 0.55, vig * uSprint);
+      float vig = smoothstep(1.0, 0.34, length(c));
+      color *= mix(1.0, mix(0.64, 1.0, vig), uVignette) * mix(1.0, 0.58, vig * uSprint);
 
       float grain = hash21(uv * uResolution + fract(uTime) * 91.7) - 0.5;
       color += grain * 0.038 * uGrain;
@@ -229,7 +231,7 @@ export class PostProcessing {
 
     // Base chain: RenderPass → [GTAO] → [SSR] → Bloom → UE5 cinematic → [SMAA] → OutputPass.
     // Optional UE5 passes are created lazily by applySettings() so runtime toggles work.
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(this.width, this.height), 0.55, 0.45, 0.78);
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(this.width, this.height), 0.38, 0.45, 0.82);
     this.composer.addPass(this.bloomPass);
 
     // Custom UE5 cinematic pass: ACES grade, lens dirt, depth of field, chromatic aberration.
@@ -245,11 +247,40 @@ export class PostProcessing {
   applySettings(settings: SettingsData): void {
     this.settings = settings;
     this.bloomPass.enabled = settings.bloom;
+    const quality = settings.quality;
+    if (quality === 'ultra') {
+      this.bloomPass.strength = 0.42;
+      this.bloomPass.radius = 0.46;
+      this.bloomPass.threshold = 0.8;
+      this.ue5CinematicPass.uniforms.uGrade.value = 1.08;
+      this.ue5CinematicPass.uniforms.uVignette.value = 1.0;
+      this.ue5CinematicPass.uniforms.uGrain.value = 1.0;
+    } else if (quality === 'medium') {
+      this.bloomPass.strength = 0.32;
+      this.bloomPass.radius = 0.42;
+      this.bloomPass.threshold = 0.86;
+      this.ue5CinematicPass.uniforms.uGrade.value = 0.85;
+      this.ue5CinematicPass.uniforms.uVignette.value = 0.84;
+      this.ue5CinematicPass.uniforms.uGrain.value = 0.8;
+    } else if (quality === 'performance') {
+      this.bloomPass.strength = 0.32;
+      this.bloomPass.radius = 0.4;
+      this.bloomPass.threshold = 0.88;
+      this.ue5CinematicPass.uniforms.uGrade.value = 0.65;
+      this.ue5CinematicPass.uniforms.uVignette.value = 0.7;
+      this.ue5CinematicPass.uniforms.uGrain.value = 0.55;
+    } else {
+      this.bloomPass.strength = 0.38;
+      this.bloomPass.radius = 0.45;
+      this.bloomPass.threshold = 0.82;
+      this.ue5CinematicPass.uniforms.uGrade.value = 1.0;
+      this.ue5CinematicPass.uniforms.uVignette.value = 0.94;
+      this.ue5CinematicPass.uniforms.uGrain.value = 1.0;
+    }
     this.syncGtao(settings.gtao);
     this.syncSsr(settings.planarReflections);
     this.syncSmaa(settings.msaa);
     this.ue5CinematicPass.uniforms.uLensRain.value = settings.lensRain ? 1 : 0;
-    this.ue5CinematicPass.uniforms.uGrain.value = settings.quality === 'performance' ? 0.55 : 1;
     this.setSize(this.width, this.height, this.renderer.getPixelRatio());
   }
 

@@ -273,11 +273,16 @@ const LAMP_FRAGMENT = /* glsl */ `
   void main() {
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
     float facing = abs(dot(normalize(vNormalW), viewDir));
-    float edge = smoothstep(0.0, 0.88, facing);
-    float vertical = smoothstep(0.0, 0.2, vUv.y) * (1.0 - smoothstep(0.72, 1.0, vUv.y));
-    float flicker = 0.88 + 0.12 * sin(uTime * 7.0 + vUv.y * 4.0);
-    float alpha = edge * vertical * uIntensity * flicker;
-    gl_FragColor = vec4(uColor, alpha);
+    // Soft Fresnel roll-off removes hard cylinder silhouettes from any viewing angle.
+    float fresnel = pow(smoothstep(0.0, 0.95, facing), 1.85);
+    // Brightest near the fixture head, fading smoothly toward the wet road.
+    float vertical = smoothstep(0.0, 0.32, vUv.y) * (1.0 - smoothstep(0.86, 1.0, vUv.y));
+    float mist = 0.88 + 0.12 * sin(uTime * 1.8 + vUv.y * 12.0 + vWorldPos.x * 0.45 + vWorldPos.z * 0.35);
+    float flicker = 0.94 + 0.06 * sin(uTime * 6.5 + vUv.y * 3.5);
+    // Subtle hot core near the bulb softens into the colored cone tint below.
+    vec3 tint = mix(uColor, vec3(1.0, 0.88, 0.68), smoothstep(0.62, 1.0, vUv.y) * 0.42);
+    float alpha = fresnel * vertical * uIntensity * mist * flicker;
+    gl_FragColor = vec4(tint, alpha);
   }
 `;
 
@@ -396,7 +401,7 @@ export class OpenMapBuilder {
       roughnessMap: asphaltSet.roughnessMap,
       metalness: 0.08,
       roughness: 1,
-      envMapIntensity: 1.15,
+      envMapIntensity: 1.25,
       clearcoat: 1.0,
       clearcoatRoughness: 0.08,
     });
@@ -816,10 +821,10 @@ export class OpenMapBuilder {
     this.puddleAreas.push({ x, z, rx, rz });
     const geometry = new THREE.CircleGeometry(1, 36);
     const material = new THREE.MeshStandardMaterial({
-      color: 0x04090d,
-      roughness: 0.035,
-      metalness: 0.18,
-      envMapIntensity: 1.6,
+      color: 0x050b13,
+      roughness: 0.05,
+      metalness: 0.2,
+      envMapIntensity: 1.75,
       transparent: true,
       opacity: 0.88,
     });
@@ -3515,11 +3520,20 @@ export class OpenMapBuilder {
     this.asphaltTime.value = elapsed;
 
     for (const sign of this.signs) {
-      const wave = 0.5 + 0.5 * Math.sin(elapsed * sign.speed + sign.phase);
-      let value = 0.76 + wave * 0.24;
-      if (Math.random() < 0.004) value *= 0.35;
+      const isNeon = sign.speed > 1.5;
+      let value: number;
+      if (isNeon) {
+        const slow = 0.5 + 0.5 * Math.sin(elapsed * sign.speed + sign.phase);
+        const buzz = 0.5 + 0.5 * Math.sin(elapsed * (sign.speed * 5.7) + sign.phase * 2.3);
+        value = 0.84 + slow * 0.14 + buzz * 0.08;
+        if (Math.random() < 0.008) value *= 0.62;
+      } else {
+        const wave = 0.5 + 0.5 * Math.sin(elapsed * sign.speed + sign.phase);
+        value = 0.9 + wave * 0.12;
+        if (Math.random() < 0.002) value *= 0.72;
+      }
       sign.material.emissiveIntensity = sign.base * value;
-      if (sign.light) sign.light.intensity = sign.lightBase * (0.62 + 0.38 * value);
+      if (sign.light) sign.light.intensity = sign.lightBase * (0.68 + 0.32 * value);
     }
 
     for (const lamp of this.lamps) {
