@@ -27,8 +27,75 @@ export interface SettingsData {
 
 const STORAGE_KEY = 'black-rain-settings-v1';
 
-/** Defaults mirror PRESET_SETTINGS.high so a fresh profile matches the "Cao (High)" preset. */
-export const DEFAULT_SETTINGS: SettingsData = {
+const MOBILE_UA_PATTERN =
+  /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Windows Phone/i;
+/** Software renderers and older integrated/mobile GPUs that struggle with the high preset. */
+const WEAK_GPU_PATTERN =
+  /swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic|gma|hd graphics (2|3|4|5)\d{2}\b|uhd graphics 6\d{2}\b|iris\(tm\) graphics 5\d{2}|mali-[4t]|adreno \(tm\) [23]\d{2}|powervr|videocore|apple a[6-9]\b/i;
+
+let mobileCache: boolean | null = null;
+let weakGpuCache: boolean | null = null;
+
+/** True on phones/tablets: coarse primary pointer without a fine pointer, or a mobile UA. */
+export function isMobileDevice(): boolean {
+  if (mobileCache !== null) return mobileCache;
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    mobileCache = false;
+    return mobileCache;
+  }
+  let coarsePointer = false;
+  try {
+    if (typeof window.matchMedia === 'function') {
+      const coarse = window.matchMedia('(pointer: coarse)').matches;
+      const fineAny = window.matchMedia('(any-pointer: fine)').matches;
+      const hoverNone = window.matchMedia('(hover: none)').matches;
+      coarsePointer = coarse && (!fineAny || hoverNone);
+    }
+  } catch {
+    coarsePointer = false;
+  }
+  mobileCache = coarsePointer || MOBILE_UA_PATTERN.test(navigator.userAgent || '');
+  return mobileCache;
+}
+
+/** True when WebGL reports a software renderer or an older low-end integrated/mobile GPU. */
+export function isWeakGpu(): boolean {
+  if (weakGpuCache !== null) return weakGpuCache;
+  if (typeof document === 'undefined') {
+    weakGpuCache = false;
+    return weakGpuCache;
+  }
+  let weak = false;
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = (canvas.getContext('webgl2') || canvas.getContext('webgl')) as WebGLRenderingContext | null;
+    if (!gl) {
+      weak = true;
+    } else {
+      const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+      const rendererName = debugInfo
+        ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)
+        : gl.getParameter(gl.RENDERER);
+      weak = WEAK_GPU_PATTERN.test(String(rendererName ?? ''));
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  } catch {
+    weak = false;
+  }
+  weakGpuCache = weak;
+  return weakGpuCache;
+}
+
+/**
+ * Device-aware default preset: phones/tablets get medium (performance when the GPU is weak),
+ * weak desktop GPUs get medium, and capable desktops keep high.
+ */
+export function getRecommendedPreset(): Exclude<QualityPreset, 'auto' | 'custom'> {
+  if (isMobileDevice()) return isWeakGpu() ? 'performance' : 'medium';
+  return isWeakGpu() ? 'medium' : 'high';
+}
+
+const BASE_SETTINGS: SettingsData = {
   quality: 'high',
   resolutionScale: 1,
   shadowQuality: 'high',
@@ -106,6 +173,16 @@ export const PRESET_SETTINGS: Record<Exclude<QualityPreset, 'custom'>, Partial<S
   },
 };
 
+function withPreset(base: SettingsData, preset: Exclude<QualityPreset, 'custom'>): SettingsData {
+  return { ...base, ...PRESET_SETTINGS[preset], quality: preset };
+}
+
+/**
+ * Defaults mirror the recommended preset for the current device: high on a capable desktop,
+ * medium on phones/weak GPUs, and performance on phones with a weak GPU.
+ */
+export const DEFAULT_SETTINGS: SettingsData = withPreset(BASE_SETTINGS, getRecommendedPreset());
+
 export const QUALITY_LABELS: Record<QualityPreset, string> = {
   auto: 'Tự Động (Adaptive)',
   ultra: 'Cực Cao (Ultra)',
@@ -124,13 +201,25 @@ export class SettingsStore {
   }
 
   private load(): SettingsData {
+    const fallback = withPreset(BASE_SETTINGS, getRecommendedPreset());
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return { ...DEFAULT_SETTINGS };
+      if (!raw) return fallback;
       const parsed = JSON.parse(raw) as Partial<SettingsData>;
-      return this.sanitize({ ...DEFAULT_SETTINGS, ...parsed });
+      const merged = this.sanitize({ ...fallback, ...parsed });
+      // Phones and weak GPUs should not stay on the heavy presets saved by older builds,
+      // and "auto" resolves to the light preset there instead of running full effects.
+      const mobile = isMobileDevice();
+      const weak = isWeakGpu();
+      const downgradeAuto = merged.quality === 'auto' && (mobile || weak);
+      const downgradeHeavyMobile = mobile && (merged.quality === 'high' || merged.quality === 'ultra');
+      if (downgradeAuto || downgradeHeavyMobile) {
+        const preset = getRecommendedPreset();
+        return this.sanitize({ ...merged, ...PRESET_SETTINGS[preset], quality: preset });
+      }
+      return merged;
     } catch {
-      return { ...DEFAULT_SETTINGS };
+      return fallback;
     }
   }
 
@@ -146,6 +235,12 @@ export class SettingsStore {
     data.gtao = data.gtao === true;
     data.msaa = data.msaa === true;
     data.planarReflections = data.planarReflections === true;
+    // Auto / Medium / Performance keep the expensive screen-space passes off.
+    if (data.quality === 'auto' || data.quality === 'medium' || data.quality === 'performance') {
+      data.gtao = false;
+      data.msaa = false;
+      data.planarReflections = false;
+    }
     return data;
   }
 
@@ -164,15 +259,23 @@ export class SettingsStore {
   }
 
   applyPreset(preset: QualityPreset): void {
-    this.data.quality = preset;
-    if (preset !== 'custom') {
-      Object.assign(this.data, PRESET_SETTINGS[preset]);
+    // "auto" falls back to the light preset on phones/weak GPUs instead of full effects.
+    const resolved =
+      preset === 'auto' && (isMobileDevice() || isWeakGpu()) ? getRecommendedPreset() : preset;
+    this.data.quality = resolved;
+    if (resolved !== 'custom') {
+      Object.assign(this.data, PRESET_SETTINGS[resolved]);
     }
     this.commit();
   }
 
   update(partial: Partial<SettingsData>): void {
     Object.assign(this.data, partial);
+    if (this.data.quality === 'auto' && (isMobileDevice() || isWeakGpu())) {
+      const preset = getRecommendedPreset();
+      this.data.quality = preset;
+      Object.assign(this.data, PRESET_SETTINGS[preset]);
+    }
     this.data = this.sanitize(this.data);
     this.commit();
   }

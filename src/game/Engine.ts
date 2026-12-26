@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { SettingsData } from './Settings';
+import { isMobileDevice, type SettingsData } from './Settings';
 import { TextureFactory } from './TextureFactory';
 
 const SKY_VERTEX = /* glsl */ `
@@ -77,8 +77,9 @@ void main() {
 }
 `;
 
-/** Hard ceiling for the device pixel ratio (Ultra 1.25× on a 2× HiDPI screen stays ≤ 2.0). */
-const MAX_PIXEL_RATIO = 2;
+/** Hard ceilings for the device pixel ratio: 1.5× desktop, 1.2× phones/tablets. */
+const MAX_PIXEL_RATIO_DESKTOP = 1.5;
+const MAX_PIXEL_RATIO_MOBILE = 1.2;
 /** Half-size of the sun's orthographic shadow frustum, which tracks the player/camera. */
 const SHADOW_HALF_EXTENT = 34;
 /** World-space offset from the shadow focus point to the sun; keeps the light direction fixed. */
@@ -158,7 +159,8 @@ export class Engine {
     this.sun.position.set(-55, 78, -42);
     this.sun.target.position.set(0, 0, 0);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
+    const initialShadowSize = this.shadowMapSize(settings);
+    this.sun.shadow.mapSize.set(initialShadowSize, initialShadowSize);
     this.sun.shadow.camera.near = 1;
     this.sun.shadow.camera.far = 240;
     this.sun.shadow.camera.left = -SHADOW_HALF_EXTENT;
@@ -307,7 +309,7 @@ export class Engine {
     const enabled = settings.shadowQuality !== 'off';
     this.renderer.shadowMap.enabled = enabled;
     this.sun.castShadow = enabled;
-    const size = settings.shadowQuality === 'high' ? 2048 : 1024;
+    const size = this.shadowMapSize(settings);
     if (this.sun.shadow.mapSize.x !== size) {
       this.sun.shadow.mapSize.set(size, size);
       if (this.sun.shadow.map) {
@@ -339,9 +341,17 @@ export class Engine {
     this.fog.density = this.baseFogDensity;
   }
 
+  /** 2048 only on capable desktops; phones and performance/medium presets use 1024. */
+  private shadowMapSize(settings: SettingsData): number {
+    const lightPreset = settings.quality === 'performance' || settings.quality === 'medium';
+    if (lightPreset || isMobileDevice() || settings.shadowQuality !== 'high') return 1024;
+    return 2048;
+  }
+
   private computePixelRatio(scale: number): number {
-    const dpr = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
-    return Math.min(MAX_PIXEL_RATIO, Math.max(0.5, dpr * scale));
+    const cap = isMobileDevice() ? MAX_PIXEL_RATIO_MOBILE : MAX_PIXEL_RATIO_DESKTOP;
+    const dpr = Math.min(window.devicePixelRatio || 1, cap);
+    return Math.min(cap, Math.max(0.5, dpr * scale));
   }
 
   setResolutionScale(scale: number): void {

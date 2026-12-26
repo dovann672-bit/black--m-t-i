@@ -194,6 +194,9 @@ export class PostProcessing {
   private reflectiveMeshes: THREE.Mesh[] = [];
   private width = 1;
   private height = 1;
+  /** Drawing-buffer size in device pixels (width × pixelRatio). */
+  private bufferWidth = 1;
+  private bufferHeight = 1;
   private damage = 0;
   private lowHP = 0;
   private flash = 0;
@@ -215,6 +218,8 @@ export class PostProcessing {
     this.width = Math.max(1, window.innerWidth);
     this.height = Math.max(1, window.innerHeight);
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+    this.bufferWidth = Math.max(1, Math.round(size.x));
+    this.bufferHeight = Math.max(1, Math.round(size.y));
     const target = new THREE.WebGLRenderTarget(size.x, size.y, {
       type: THREE.HalfFloatType,
       samples: settings.quality === 'performance' ? 0 : 2,
@@ -277,8 +282,11 @@ export class PostProcessing {
       this.ue5CinematicPass.uniforms.uVignette.value = 0.94;
       this.ue5CinematicPass.uniforms.uGrain.value = 1.0;
     }
-    this.syncGtao(settings.gtao);
-    this.syncSsr(settings.planarReflections);
+    // Performance / Medium disable the heavy screen-space passes entirely, even if a
+    // stale flag is still set; post-processing falls back to Render → Bloom → Cinematic.
+    const lightPreset = quality === 'performance' || quality === 'medium';
+    this.syncGtao(!lightPreset && settings.gtao);
+    this.syncSsr(!lightPreset && settings.planarReflections);
     this.syncSmaa(settings.msaa);
     this.ue5CinematicPass.uniforms.uLensRain.value = settings.lensRain ? 1 : 0;
     this.setSize(this.width, this.height, this.renderer.getPixelRatio());
@@ -290,6 +298,14 @@ export class PostProcessing {
     if (this.ssrPass) this.ssrPass.selects = meshes;
   }
 
+  private halfWidth(): number {
+    return Math.max(1, Math.round(this.bufferWidth / 2));
+  }
+
+  private halfHeight(): number {
+    return Math.max(1, Math.round(this.bufferHeight / 2));
+  }
+
   private insertPassBefore(pass: Pass, before: Pass): void {
     const passes = this.composer.passes;
     const index = passes.indexOf(before);
@@ -297,37 +313,60 @@ export class PostProcessing {
     else passes.push(pass);
   }
 
+  private removePass(pass: Pass): void {
+    const passes = this.composer.passes;
+    const index = passes.indexOf(pass);
+    if (index >= 0) passes.splice(index, 1);
+    pass.dispose();
+  }
+
   private syncGtao(enabled: boolean): void {
-    if (enabled && !this.gtaoPass) {
-      // Screen-Space Ambient Occlusion (UE5 Mode): grounds motorbike, stool and building corners.
-      const pass = new GTAOPass(this.scene, this.camera, this.width, this.height);
+    if (!enabled) {
+      if (this.gtaoPass) {
+        this.gtaoPass.enabled = false;
+        this.removePass(this.gtaoPass);
+        this.gtaoPass = null;
+      }
+      return;
+    }
+    if (!this.gtaoPass) {
+      // Screen-Space Ambient Occlusion (UE5 Mode): grounds motorbike, stool and building
+      // corners at half resolution (width/2 × height/2) to cut fill-rate cost.
+      const pass = new GTAOPass(this.scene, this.camera, this.halfWidth(), this.halfHeight());
       this.insertPassBefore(pass, this.ssrPass ?? this.bloomPass);
       this.gtaoPass = pass;
     }
-    if (this.gtaoPass) this.gtaoPass.enabled = enabled;
+    this.gtaoPass.enabled = true;
   }
 
   private syncSsr(enabled: boolean): void {
-    if (enabled && !this.ssrPass) {
+    if (!enabled) {
+      if (this.ssrPass) {
+        this.ssrPass.enabled = false;
+        this.removePass(this.ssrPass);
+        this.ssrPass = null;
+      }
+      return;
+    }
+    if (!this.ssrPass) {
       const pass = new SSRPass({
         renderer: this.renderer,
         scene: this.scene,
         camera: this.camera,
-        width: this.width,
-        height: this.height,
+        width: this.halfWidth(),
+        height: this.halfHeight(),
         selects: this.reflectiveMeshes,
         groundReflector: null,
       });
-      // Trace reflections at half resolution (SSR + blur targets) while keeping the beauty
-      // copy full-res, selective rendering restricts the cost to road/puddles.
-      pass.resolutionScale = 0.5;
+      // The pass renders beauty/normals/SSR/blur at width/2 × height/2; keep its internal
+      // resolutionScale at 1 so the targets are not halved a second time.
       pass.maxDistance = 90;
       pass.opacity = 0.6;
       pass.blur = true;
       this.insertPassBefore(pass, this.bloomPass);
       this.ssrPass = pass;
     }
-    if (this.ssrPass) this.ssrPass.enabled = enabled;
+    this.ssrPass.enabled = true;
   }
 
   private syncSmaa(enabled: boolean): void {
@@ -347,7 +386,15 @@ export class PostProcessing {
     this.composer.setSize(this.width, this.height);
     const buffer = new THREE.Vector2();
     this.renderer.getDrawingBufferSize(buffer);
-    this.ue5CinematicPass.uniforms.uResolution.value.set(buffer.x, buffer.y);
+    this.bufferWidth = Math.max(1, Math.round(buffer.x));
+    this.bufferHeight = Math.max(1, Math.round(buffer.y));
+    // EffectComposer resizes every pass to the full buffer; put SSR/GTAO back at
+    // half resolution (width/2 × height/2) after each resize.
+    const halfW = this.halfWidth();
+    const halfH = this.halfHeight();
+    if (this.gtaoPass) this.gtaoPass.setSize(halfW, halfH);
+    if (this.ssrPass) this.ssrPass.setSize(halfW, halfH);
+    this.ue5CinematicPass.uniforms.uResolution.value.set(this.bufferWidth, this.bufferHeight);
   }
 
   triggerDamage(amount: number, direction: THREE.Vector2): void {
